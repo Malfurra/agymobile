@@ -10,9 +10,11 @@ import android.os.Build
 import android.os.Environment
 import android.provider.Settings
 import androidx.core.content.ContextCompat
+import java.io.BufferedInputStream
 import java.io.File
 import java.io.FileOutputStream
 import java.io.IOException
+import java.util.zip.ZipInputStream
 
 data class SandboxPaths(
     val nativeLibDir: File,
@@ -27,6 +29,7 @@ data class SandboxPaths(
 object StorageHelper {
     private const val ASSET_VSCODE_WEB = "vscode-web"
     private const val ASSET_AGY = "agy"
+    private const val ASSET_RUNTIMES = "runtimes"
     private const val STAMP_FILE_NAME = ".codedroid-asset-stamp"
     private const val COPY_BUFFER_BYTES = 32 * 1024
     private const val DEFAULT_STALE_ATTACHMENT_AGE_MS = 24L * 60L * 60L * 1000L
@@ -114,6 +117,12 @@ object StorageHelper {
             onProgress("Preparing Antigravity CLI (agy) runtime…")
             extractAssetDirectory(assets, ASSET_AGY, paths.agyRuntimeDir, stamp, buffer)
         }
+
+        val runtimesDir = File(paths.prefixDir, "lib/runtimes")
+        if (hasAssetEntries(assets, ASSET_RUNTIMES) && !matchesStamp(runtimesDir, stamp)) {
+            onProgress("Preparing Python, Go, npm & Git runtimes…")
+            extractBundledRuntimes(assets, paths.prefixDir, runtimesDir, stamp, buffer)
+        }
     }
 
     fun clearStaleAttachments(
@@ -179,6 +188,99 @@ object StorageHelper {
             stampFile.readText(Charsets.UTF_8).trim() == expected
         } catch (_: IOException) {
             false
+        }
+    }
+
+    private fun extractBundledRuntimes(
+        assets: AssetManager,
+        prefixDir: File,
+        runtimesDir: File,
+        stamp: String,
+        buffer: ByteArray
+    ) {
+        if (runtimesDir.exists()) {
+            runtimesDir.deleteRecursively()
+        }
+        if (!runtimesDir.mkdirs() && !runtimesDir.isDirectory) {
+            throw IOException("Unable to create runtimes directory: ${runtimesDir.absolutePath}")
+        }
+
+        val children = assets.list(ASSET_RUNTIMES) ?: return
+        val canonicalRuntimesPrefix = runtimesDir.canonicalPath + File.separator
+
+        for (child in children) {
+            val assetPath = "$ASSET_RUNTIMES/$child"
+            when (child) {
+                "go-stdlib.zip" -> {
+                    val goDir = File(prefixDir, "lib/go")
+                    extractZipAsset(assets, assetPath, goDir, buffer)
+                }
+                "npm.zip" -> {
+                    val npmDir = File(prefixDir, "lib/npm")
+                    extractZipAsset(assets, assetPath, npmDir, buffer)
+                }
+                else -> {
+                    // Keep python-stdlib.zip intact for fast zipimport + copy py-dynload.json directly
+                    copyAssetTree(
+                        assets = assets,
+                        assetPath = assetPath,
+                        destPath = File(runtimesDir, child),
+                        canonicalPrefix = canonicalRuntimesPrefix,
+                        buffer = buffer
+                    )
+                }
+            }
+        }
+
+        File(runtimesDir, STAMP_FILE_NAME).writeText(stamp, Charsets.UTF_8)
+    }
+
+    private fun extractZipAsset(
+        assets: AssetManager,
+        assetPath: String,
+        destRoot: File,
+        buffer: ByteArray
+    ) {
+        if (destRoot.exists()) {
+            destRoot.deleteRecursively()
+        }
+        if (!destRoot.mkdirs() && !destRoot.isDirectory) {
+            throw IOException("Unable to create zip extraction root: ${destRoot.absolutePath}")
+        }
+        val canonicalPrefix = destRoot.canonicalPath + File.separator
+
+        ZipInputStream(BufferedInputStream(assets.open(assetPath), COPY_BUFFER_BYTES)).use { zis ->
+            while (true) {
+                val entry = zis.nextEntry ?: break
+                val rawName = entry.name.replace('\\', '/').trimStart('/')
+                if (rawName.isEmpty() || rawName.split('/').any { it == ".." }) {
+                    zis.closeEntry()
+                    continue
+                }
+                val target = File(destRoot, rawName)
+                val canonicalTarget = target.canonicalPath
+                if (canonicalTarget != destRoot.canonicalPath && !canonicalTarget.startsWith(canonicalPrefix)) {
+                    zis.closeEntry()
+                    throw SecurityException("Blocked zip-slip entry in $assetPath: $rawName")
+                }
+                if (entry.isDirectory) {
+                    if (!target.exists()) target.mkdirs()
+                } else {
+                    target.parentFile?.let { parent ->
+                        if (!parent.exists() && !parent.mkdirs()) {
+                            throw IOException("Unable to create parent dir: ${parent.absolutePath}")
+                        }
+                    }
+                    FileOutputStream(target).use { fos ->
+                        while (true) {
+                            val read = zis.read(buffer)
+                            if (read <= 0) break
+                            fos.write(buffer, 0, read)
+                        }
+                    }
+                }
+                zis.closeEntry()
+            }
         }
     }
 

@@ -1667,9 +1667,13 @@ impl AuthManager {
         let json_out = self.run_native_usage_cmd(&["usage", "--json"]).await?;
         let mut report = parse_usage_report(&json_out);
 
-        // If JSON returned minimal info or no structured groups, also run plain-text `agy usage`
-        // (which prints the full Models & Quota report including Account, Plan, and quota windows).
-        if report.groups.is_empty() || report.account.is_none() || report.raw_text.is_none() {
+        // If JSON returned minimal info or no plan/groups, also run plain-text `agy usage`
+        // (which prints the full Models & Quota report including Account, Your Plan, and quota windows).
+        if report.groups.is_empty()
+            || report.account.is_none()
+            || report.plan.is_none()
+            || report.raw_text.is_none()
+        {
             if let Ok(text_out) = self.run_native_usage_cmd(&["usage"]).await {
                 let text_report = parse_usage_report(&text_out);
                 merge_usage_reports(&mut report, text_report);
@@ -1677,6 +1681,15 @@ impl AuthManager {
         }
 
         self.apply_usage_report_to_session(&report).await;
+        if report.plan.is_none() {
+            report.plan = self
+                .state
+                .read()
+                .await
+                .credentials
+                .as_ref()
+                .and_then(|c| c.subscription_tier.clone());
+        }
         *self.usage_cache.lock().await = Some((report.clone(), Instant::now()));
         Ok(report)
     }
@@ -1805,7 +1818,7 @@ impl AuthManager {
             Err(_) => return,
         };
         let mut report = parse_usage_report(&json_out);
-        if report.groups.is_empty() || report.account.is_none() {
+        if report.groups.is_empty() || report.account.is_none() || report.plan.is_none() {
             if let Ok(text_out) = self.run_native_usage_cmd(&["usage"]).await {
                 let text_report = parse_usage_report(&text_out);
                 merge_usage_reports(&mut report, text_report);
@@ -1884,6 +1897,15 @@ impl AuthManager {
         {
             if creds.avatar_url.as_deref() != Some(pic.as_str()) {
                 creds.avatar_url = Some(pic);
+                changed = true;
+            }
+        }
+        if let Some(tier) = hints
+            .subscription_tier
+            .and_then(|t| normalize_paid_tier_name(&t))
+        {
+            if creds.subscription_tier.as_deref() != Some(tier.as_str()) {
+                creds.subscription_tier = Some(tier);
                 changed = true;
             }
         }
@@ -2979,7 +3001,8 @@ fn parse_usage_plain_text(raw: &str, fetched_at_epoch: u64) -> UsageReport {
             continue;
         }
         if let Some(rest) = line
-            .strip_prefix("Plan:")
+            .strip_prefix("Your Plan:")
+            .or_else(|| line.strip_prefix("Plan:"))
             .or_else(|| line.strip_prefix("Tier:"))
             .or_else(|| line.strip_prefix("Subscription:"))
         {
@@ -2988,6 +3011,15 @@ fn parse_usage_plain_text(raw: &str, fetched_at_epoch: u64) -> UsageReport {
                 plan = normalize_paid_tier_name(val).or_else(|| Some(val.to_string()));
             }
             continue;
+        }
+        if plan.is_none()
+            && (lower.contains("google ai ultra")
+                || lower.contains("google ai pro")
+                || lower.contains("g1-pro-tier")
+                || lower.contains("g1-ultra-tier")
+                || lower.contains("gcp-ge-ultra-tier"))
+        {
+            plan = normalize_paid_tier_name(line);
         }
         if let Some(rest) = line
             .strip_prefix("Credits:")
@@ -3242,6 +3274,7 @@ struct GoogleProfileHints {
     email: Option<String>,
     display_name: Option<String>,
     avatar_url: Option<String>,
+    subscription_tier: Option<String>,
 }
 
 fn is_allowed_google_avatar_url(raw: &str) -> bool {
@@ -3422,6 +3455,23 @@ fn extract_google_hints_from_value(
                         && st.contains('@')
                     {
                         hints.email = Some(st.to_string());
+                    } else if hints.subscription_tier.is_none()
+                        && matches!(
+                            kl.as_str(),
+                            "usertier"
+                                | "user_tier"
+                                | "tierdisplayname"
+                                | "tier_display_name"
+                                | "subscription_tier"
+                                | "current_tier"
+                                | "plan"
+                                | "plan_name"
+                                | "tier"
+                        )
+                    {
+                        if let Some(norm) = normalize_paid_tier_name(st) {
+                            hints.subscription_tier = Some(norm);
+                        }
                     } else if hints.display_name.is_none()
                         && matches!(kl.as_str(), "name" | "display_name" | "displayname" | "given_name")
                         && !st.contains('@')
@@ -3716,5 +3766,21 @@ mod tests {
             hints.avatar_url.as_deref(),
             Some("https://lh3.googleusercontent.com/a/test-photo")
         );
+    }
+
+    #[test]
+    fn parses_your_plan_pro_and_g1_pro_tier_from_usage_and_filestore() {
+        let plain = "Account: yasin@gmail.com\nYour Plan: Google AI Pro\n\nGEMINI MODELS\nWeekly Limit Remaining: 98.00%\n";
+        let report = parse_usage_report(plain);
+        assert_eq!(report.account.as_deref(), Some("yasin@gmail.com"));
+        assert_eq!(report.plan.as_deref(), Some("Pro"));
+
+        let state_json = serde_json::json!({
+            "userTier": "g1-pro-tier",
+            "email": "yasin@gmail.com"
+        });
+        let mut hints = GoogleProfileHints::default();
+        extract_google_hints_from_value(&state_json, &mut hints, 0);
+        assert_eq!(hints.subscription_tier.as_deref(), Some("Pro"));
     }
 }

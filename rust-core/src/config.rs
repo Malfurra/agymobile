@@ -45,9 +45,23 @@ const MANAGED_NATIVE_BINARIES: &[(&str, &str)] = &[
     ("rg", "librg.so"),
     ("git", "libgit.so"),
     ("bash", "libbash.so"),
+    ("python3", "libpython3.so"),
+    ("python", "libpython3.so"),
+    ("go", "libgo.so"),
+    ("gofmt", "libgofmt.so"),
+    ("yaegi", "libyaegi.so"),
     ("xdg-open", "libxdgopen.so"),
     ("termux-open-url", "libxdgopen.so"),
 ];
+
+const GO_TOOL_BINARIES: &[(&str, &str)] = &[
+    ("compile", "libgo_compile.so"),
+    ("link", "libgo_link.so"),
+    ("asm", "libgo_asm.so"),
+    ("vet", "libgo_vet.so"),
+];
+
+const GIT_HTTP_HELPER_LIB: &str = "libgitremotehttp.so";
 
 const AGY_NATIVE_LIB: &str = "libagy.so";
 const XDGOPEN_NATIVE_LIB: &str = "libxdgopen.so";
@@ -396,6 +410,10 @@ impl EngineConfig {
             }
         }
 
+        self.bootstrap_git_helpers();
+        self.bootstrap_python_runtime();
+        self.bootstrap_go_runtime();
+
         let agy_mode = self.detect_agy_runtime();
         let agy_bin_path = self.bin_dir.join("agy");
         let agy_wrapper_path = self.codedroid_config_dir.join("agy-wrapper.sh");
@@ -535,6 +553,145 @@ impl EngineConfig {
 
     pub fn bash_binary(&self) -> Option<PathBuf> {
         self.resolve_managed_binary("libbash.so", "bash")
+    }
+
+    pub fn python_binary(&self) -> Option<PathBuf> {
+        self.resolve_managed_binary("libpython3.so", "python3")
+    }
+
+    pub fn go_binary(&self) -> Option<PathBuf> {
+        self.resolve_managed_binary("libgo.so", "go")
+    }
+
+    pub fn yaegi_binary(&self) -> Option<PathBuf> {
+        self.resolve_managed_binary("libyaegi.so", "yaegi")
+    }
+
+    fn git_exec_dir(&self) -> PathBuf {
+        self.prefix_dir.join("libexec/git-core")
+    }
+
+    fn runtimes_dir(&self) -> PathBuf {
+        self.lib_dir.join("runtimes")
+    }
+
+    fn python_dynload_dir(&self) -> PathBuf {
+        self.lib_dir.join("python-dynload")
+    }
+
+    fn go_root_dir(&self) -> PathBuf {
+        self.lib_dir.join("go")
+    }
+
+    fn npm_dir(&self) -> PathBuf {
+        self.lib_dir.join("npm")
+    }
+
+    fn bootstrap_git_helpers(&self) {
+        let git_http = self.native_lib_dir.join(GIT_HTTP_HELPER_LIB);
+        let git_bin = self.native_lib_dir.join("libgit.so");
+        if !git_http.is_file() && !git_bin.is_file() {
+            return;
+        }
+        let exec_dir = self.git_exec_dir();
+        if ensure_dir(&exec_dir).is_err() {
+            return;
+        }
+        if git_bin.is_file() {
+            let _ = sync_symlink(&exec_dir.join("git"), &git_bin);
+        }
+        if git_http.is_file() {
+            for name in [
+                "git-remote-http",
+                "git-remote-https",
+                "git-remote-ftp",
+                "git-remote-ftps",
+            ] {
+                let _ = sync_symlink(&exec_dir.join(name), &git_http);
+            }
+        }
+    }
+
+    fn bootstrap_python_runtime(&self) {
+        let runtimes = self.runtimes_dir();
+        let stdlib_zip = runtimes.join("python-stdlib.zip");
+        let manifest_path = runtimes.join("py-dynload.json");
+
+        let mut zip_link_name = "python314.zip".to_string();
+        if manifest_path.is_file() {
+            if let Ok(raw) = fs::read_to_string(&manifest_path) {
+                if let Ok(parsed) = serde_json::from_str::<serde_json::Value>(&raw) {
+                    if let Some(name) = parsed.get("zip_name").and_then(|v| v.as_str()) {
+                        let clean = name.trim();
+                        if !clean.is_empty() && !clean.contains('/') && !clean.contains('\\') {
+                            zip_link_name = clean.to_string();
+                        }
+                    }
+
+                    let abi_key = if cfg!(target_arch = "x86_64") {
+                        "x86_64"
+                    } else {
+                        "arm64-v8a"
+                    };
+                    let abi_map = parsed
+                        .get("abis")
+                        .and_then(|v| v.get(abi_key))
+                        .and_then(|v| v.as_object())
+                        .or_else(|| parsed.get(abi_key).and_then(|v| v.as_object()));
+
+                    if let Some(map) = abi_map {
+                        let dynload_dir = self.python_dynload_dir();
+                        if ensure_dir(&dynload_dir).is_ok() {
+                            for (lib_name, orig_val) in map {
+                                let Some(orig_name) = orig_val.as_str() else {
+                                    continue;
+                                };
+                                if orig_name.contains('/') || orig_name.contains('\\') {
+                                    continue;
+                                }
+                                let target = self.native_lib_dir.join(lib_name);
+                                if target.is_file() {
+                                    let _ = sync_symlink(&dynload_dir.join(orig_name), &target);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        if stdlib_zip.is_file() {
+            let _ = sync_symlink(&self.lib_dir.join(&zip_link_name), &stdlib_zip);
+        }
+    }
+
+    fn bootstrap_go_runtime(&self) {
+        let go_bin = self.native_lib_dir.join("libgo.so");
+        if !go_bin.is_file() {
+            return;
+        }
+        let go_root = self.go_root_dir();
+        let go_arch = if cfg!(target_arch = "x86_64") {
+            "amd64"
+        } else {
+            "arm64"
+        };
+        let go_bin_dir = go_root.join("bin");
+        let go_tool_dir = go_root.join(format!("pkg/tool/android_{go_arch}"));
+        let _ = ensure_dir(&go_bin_dir);
+        let _ = ensure_dir(&go_tool_dir);
+        let _ = sync_symlink(&go_bin_dir.join("go"), &go_bin);
+
+        let gofmt_bin = self.native_lib_dir.join("libgofmt.so");
+        if gofmt_bin.is_file() {
+            let _ = sync_symlink(&go_bin_dir.join("gofmt"), &gofmt_bin);
+        }
+        for (tool_name, lib_name) in GO_TOOL_BINARIES {
+            let target = self.native_lib_dir.join(lib_name);
+            if target.is_file() {
+                let _ = sync_symlink(&go_tool_dir.join(tool_name), &target);
+            }
+        }
     }
 
     fn resolve_managed_binary(&self, native_lib_name: &str, bin_name: &str) -> Option<PathBuf> {
@@ -695,7 +852,52 @@ impl EngineConfig {
         if let Some(ca_path) = self.ca_bundle_path() {
             let ca = path_to_string(&ca_path);
             env.insert("SSL_CERT_FILE".to_string(), ca.clone());
-            env.insert("NODE_EXTRA_CA_CERTS".to_string(), ca);
+            env.insert("NODE_EXTRA_CA_CERTS".to_string(), ca.clone());
+            env.insert("GIT_SSL_CAINFO".to_string(), ca.clone());
+            env.insert("CURL_CA_BUNDLE".to_string(), ca);
+        }
+        let git_exec = self.git_exec_dir();
+        if git_exec.is_dir() {
+            env.insert("GIT_EXEC_PATH".to_string(), path_to_string(&git_exec));
+        }
+        let py_zip = self.runtimes_dir().join("python-stdlib.zip");
+        let py_dyn = self.python_dynload_dir();
+        if py_zip.is_file() || self.python_binary().is_some() {
+            let sep = if cfg!(windows) { ";" } else { ":" };
+            let mut py_paths = Vec::new();
+            if py_dyn.is_dir() {
+                py_paths.push(path_to_string(&py_dyn));
+            }
+            if py_zip.is_file() {
+                py_paths.push(path_to_string(&py_zip));
+            }
+            if !py_paths.is_empty() {
+                env.insert("PYTHONPATH".to_string(), py_paths.join(sep));
+            }
+            env.insert("PYTHONHOME".to_string(), path_to_string(&self.prefix_dir));
+            env.insert("PYTHONDONTWRITEBYTECODE".to_string(), "1".to_string());
+            env.insert("PYTHONUTF8".to_string(), "1".to_string());
+        }
+        if self.go_binary().is_some() || self.go_root_dir().join("src").is_dir() {
+            let go_arch = if cfg!(target_arch = "x86_64") {
+                "amd64"
+            } else {
+                "arm64"
+            };
+            env.insert("GOROOT".to_string(), path_to_string(&self.go_root_dir()));
+            env.insert("GOPATH".to_string(), path_to_string(&self.home_dir.join("go")));
+            env.insert(
+                "GOCACHE".to_string(),
+                path_to_string(&self.tmp_dir.join("go-cache")),
+            );
+            env.insert(
+                "GOMODCACHE".to_string(),
+                path_to_string(&self.home_dir.join("go/pkg/mod")),
+            );
+            env.insert("CGO_ENABLED".to_string(), "0".to_string());
+            env.insert("GOOS".to_string(), "android".to_string());
+            env.insert("GOARCH".to_string(), go_arch.to_string());
+            env.insert("GOTOOLCHAIN".to_string(), "local".to_string());
         }
         #[cfg(unix)]
         if Path::new("/system/etc/security/cacerts").is_dir() {
@@ -853,13 +1055,93 @@ impl EngineConfig {
             .ca_bundle_path()
             .map(|p| {
                 let q = shell_quote(&path_to_string(&p));
-                format!("export SSL_CERT_FILE={q}\nexport NODE_EXTRA_CA_CERTS={q}\n")
+                format!(
+                    "export SSL_CERT_FILE={q}\n\
+                     export NODE_EXTRA_CA_CERTS={q}\n\
+                     export GIT_SSL_CAINFO={q}\n\
+                     export CURL_CA_BUNDLE={q}\n"
+                )
             })
             .unwrap_or_default();
         let cert_dir_export = if cfg!(target_os = "android") {
             "export SSL_CERT_DIR='/system/etc/security/cacerts'\n"
         } else {
             ""
+        };
+        let git_exec_export = {
+            let dir = self.git_exec_dir();
+            if dir.is_dir() {
+                format!("export GIT_EXEC_PATH={}\n", shell_quote(&path_to_string(&dir)))
+            } else {
+                String::new()
+            }
+        };
+        let python_export = {
+            let py_zip = self.runtimes_dir().join("python-stdlib.zip");
+            let py_dyn = self.python_dynload_dir();
+            if py_zip.is_file() || self.python_binary().is_some() {
+                let mut py_paths = Vec::new();
+                if py_dyn.is_dir() {
+                    py_paths.push(path_to_string(&py_dyn));
+                }
+                if py_zip.is_file() {
+                    py_paths.push(path_to_string(&py_zip));
+                }
+                let py_path_line = if !py_paths.is_empty() {
+                    format!("export PYTHONPATH={}\n", shell_quote(&py_paths.join(":")))
+                } else {
+                    String::new()
+                };
+                format!(
+                    "export PYTHONHOME={prefix}\n\
+                     {py_path_line}\
+                     export PYTHONDONTWRITEBYTECODE='1'\n\
+                     export PYTHONUTF8='1'\n"
+                )
+            } else {
+                String::new()
+            }
+        };
+        let go_export = if self.go_binary().is_some() || self.go_root_dir().join("src").is_dir() {
+            let go_arch = if cfg!(target_arch = "x86_64") {
+                "amd64"
+            } else {
+                "arm64"
+            };
+            format!(
+                "export GOROOT={}\n\
+                 export GOPATH={}\n\
+                 export GOCACHE={}\n\
+                 export GOMODCACHE={}\n\
+                 export CGO_ENABLED='0'\n\
+                 export GOOS='android'\n\
+                 export GOARCH='{go_arch}'\n\
+                 export GOTOOLCHAIN='local'\n",
+                shell_quote(&path_to_string(&self.go_root_dir())),
+                shell_quote(&path_to_string(&self.home_dir.join("go"))),
+                shell_quote(&path_to_string(&self.tmp_dir.join("go-cache"))),
+                shell_quote(&path_to_string(&self.home_dir.join("go/pkg/mod"))),
+            )
+        } else {
+            String::new()
+        };
+        let npm_fn = {
+            let npm_cli = self.npm_dir().join("bin/npm-cli.js");
+            let npx_cli = self.npm_dir().join("bin/npx-cli.js");
+            let mut fns = String::new();
+            if npm_cli.is_file() {
+                fns.push_str(&format!(
+                    "npm() {{\n  node {} \"$@\"\n}}\n",
+                    shell_quote(&path_to_string(&npm_cli))
+                ));
+            }
+            if npx_cli.is_file() {
+                fns.push_str(&format!(
+                    "npx() {{\n  node {} \"$@\"\n}}\n",
+                    shell_quote(&path_to_string(&npx_cli))
+                ));
+            }
+            fns
         };
         let agy_fn = match mode {
             AgyRuntimeMode::NativeBinary { .. } => String::new(),
@@ -875,11 +1157,15 @@ impl EngineConfig {
              export LD_LIBRARY_PATH={native_lib}${{LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}}\n\
              {ca_export}\
              {cert_dir_export}\
+             {git_exec_export}\
+             {python_export}\
+             {go_export}\
              export TERM='xterm-256color'\n\
              export LANG='C.UTF-8'\n\
              if [ -r {runtime_env} ]; then\n\
                . {runtime_env}\n\
              fi\n\
+             {npm_fn}\
              {agy_fn}"
         )
     }
@@ -1343,5 +1629,99 @@ mod tests {
         assert!(validate_endpoint_url("auth_endpoint", "http://example.com/oauth").is_err());
         assert!(validate_endpoint_url("auth_endpoint", "https://example.com/oauth").is_ok());
         assert!(validate_endpoint_url("auth_endpoint", "http://127.0.0.1:8080/oauth").is_ok());
+    }
+
+    #[test]
+    fn bootstraps_git_https_python_go_yaegi_and_npm_runtimes() {
+        let base = temp_test_dir("runtimes");
+        let native = base.join("jni");
+        let prefix = base.join("prefix");
+        let runtimes = prefix.join("lib/runtimes");
+        let npm_bin = prefix.join("lib/npm/bin");
+        fs::create_dir_all(&native).unwrap();
+        fs::create_dir_all(&runtimes).unwrap();
+        fs::create_dir_all(&npm_bin).unwrap();
+
+        for lib in [
+            "libnode.so",
+            "libgit.so",
+            "libgitremotehttp.so",
+            "libbash.so",
+            "libpython3.so",
+            "libpydyn_math.so",
+            "libgo.so",
+            "libgofmt.so",
+            "libgo_compile.so",
+            "libgo_link.so",
+            "libgo_asm.so",
+            "libgo_vet.so",
+            "libyaegi.so",
+        ] {
+            fs::write(native.join(lib), b"fake-elf").unwrap();
+        }
+        fs::write(runtimes.join("python-stdlib.zip"), b"PK\x05\x06").unwrap();
+        let abi_key = if cfg!(target_arch = "x86_64") {
+            "x86_64"
+        } else {
+            "arm64-v8a"
+        };
+        let manifest = serde_json::json!({
+            "zip_name": "python314.zip",
+            "abis": {
+                abi_key: {
+                    "libpydyn_math.so": "math.cpython-314-linux-android.so"
+                }
+            }
+        });
+        fs::write(
+            runtimes.join("py-dynload.json"),
+            serde_json::to_vec(&manifest).unwrap(),
+        )
+        .unwrap();
+        fs::write(npm_bin.join("npm-cli.js"), b"console.log('npm');").unwrap();
+        fs::write(npm_bin.join("npx-cli.js"), b"console.log('npx');").unwrap();
+
+        let (cfg, _report) = EngineConfig::initialize(EnginePathsInput {
+            native_lib_dir: native,
+            prefix_dir: prefix.clone(),
+            web_root_dir: base.join("web"),
+            extensions_dir: base.join("extensions"),
+            default_workspace_dir: base.join("workspace"),
+        })
+        .unwrap();
+
+        assert!(cfg.bin_dir.join("python3").exists());
+        assert!(cfg.bin_dir.join("python").exists());
+        assert!(cfg.bin_dir.join("go").exists());
+        assert!(cfg.bin_dir.join("gofmt").exists());
+        assert!(cfg.bin_dir.join("yaegi").exists());
+        assert!(prefix.join("libexec/git-core/git-remote-https").exists());
+        assert!(prefix.join("lib/python314.zip").exists());
+        assert!(prefix
+            .join("lib/python-dynload/math.cpython-314-linux-android.so")
+            .exists());
+        let go_arch = if cfg!(target_arch = "x86_64") {
+            "amd64"
+        } else {
+            "arm64"
+        };
+        assert!(prefix
+            .join(format!("lib/go/pkg/tool/android_{go_arch}/compile"))
+            .exists());
+
+        let env = cfg.child_env();
+        assert!(env.contains_key("GIT_EXEC_PATH"));
+        assert!(env.contains_key("PYTHONPATH"));
+        assert_eq!(env.get("CGO_ENABLED").map(String::as_str), Some("0"));
+        assert!(env.contains_key("GOROOT"));
+
+        let profile = fs::read_to_string(&cfg.profile_path).unwrap();
+        assert!(profile.contains("npm()"));
+        assert!(profile.contains("npx()"));
+        assert!(profile.contains("GIT_EXEC_PATH"));
+        assert!(profile.contains("PYTHONPATH"));
+        assert!(profile.contains("GOROOT"));
+
+        let _ = fs::remove_dir_all(&base);
     }
 }

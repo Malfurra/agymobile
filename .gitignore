@@ -23,8 +23,9 @@
 # Fetch libagy.so, libnode.so, librg.so, libgit.so, libbash.so via `scripts/`
 android/app/src/*/jniLibs/**/*.so
 
-# Generated upstream VS Code Web Workbench assets (rebuilt via scripts/fetch-vscode-web.sh)
+# Generated upstream VS Code Web Workbench & bundled runtime archives (rebuilt via scripts/)
 android/app/src/main/assets/vscode-web/
+android/app/src/main/assets/runtimes/
 
 # Local environment & OS files
 .env

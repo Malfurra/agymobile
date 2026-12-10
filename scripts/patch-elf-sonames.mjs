@@ -14,30 +14,24 @@ const RENAME_MAP = new Map([
 
 export function mapVersionedSoname(soname) {
   if (RENAME_MAP.has(soname)) return RENAME_MAP.get(soname);
-  const m = soname.match(/^(lib[A-Za-z0-9_+.-]+)\.so\.(\d+)$/);
+  const m = soname.match(/^(lib[A-Za-z0-9_+.-]+)\.so\.(\d+(?:\.\d+)*)$/);
   if (!m) return null;
-  const candidate = `${m[1]}${m[2]}.so`;
+  const ver = m[2].replace(/\./g, '');
+  const candidate = `${m[1]}${ver}.so`;
   return candidate.length <= soname.length ? candidate : null;
 }
 
-function readCString(buf, start, end) {
-  let i = start;
-  while (i < end && buf[i] !== 0) i++;
-  return buf.subarray(start, i).toString('utf8');
-}
-
-export function patchElfFile(inPath, outPath) {
-  const buf = Buffer.from(fs.readFileSync(inPath));
+function parseElf64Sections(buf, filePath) {
   if (
     buf.length < 64 ||
     buf[0] !== 0x7f || buf[1] !== 0x45 || buf[2] !== 0x4c || buf[3] !== 0x46 ||
     buf[4] !== 2 || buf[5] !== 1
   ) {
-    throw new Error(`Not a 64-bit little-endian ELF: ${inPath}`);
+    throw new Error(`Not a 64-bit little-endian ELF: ${filePath}`);
   }
   const machine = buf.readUInt16LE(18);
   if (machine !== 183 && machine !== 62) {
-    throw new Error(`Expected EM_AARCH64 (183) or EM_X86_64 (62), got ${machine} in ${inPath}`);
+    throw new Error(`Expected EM_AARCH64 (183) or EM_X86_64 (62), got ${machine} in ${filePath}`);
   }
 
   const shoff = Number(buf.readBigUInt64LE(40));
@@ -55,6 +49,44 @@ export function patchElfFile(inPath, outPath) {
       entsize: Number(buf.readBigUInt64LE(off + 56))
     });
   }
+  return sections;
+}
+
+export function readElfNeeded(filePath) {
+  const buf = fs.readFileSync(filePath);
+  const sections = parseElf64Sections(buf, filePath);
+  const dynSec = sections.find((s) => s.type === 6); // SHT_DYNAMIC
+  if (!dynSec) return [];
+  const strSec = sections[dynSec.link];
+  if (!strSec || strSec.type !== 3) return [];
+
+  const needed = [];
+  const strEnd = strSec.offset + strSec.size;
+  const entrySize = dynSec.entsize || 16;
+  for (let pos = dynSec.offset; pos + 16 <= dynSec.offset + dynSec.size; pos += entrySize) {
+    const tag = buf.readBigInt64LE(pos);
+    const val = Number(buf.readBigUInt64LE(pos + 8));
+    if (tag === 0n) break;
+    if (tag === 1n) { // DT_NEEDED
+      const absOff = strSec.offset + val;
+      if (absOff >= strSec.offset && absOff < strEnd) {
+        const name = readCString(buf, absOff, strEnd);
+        if (name) needed.push(name);
+      }
+    }
+  }
+  return needed;
+}
+
+function readCString(buf, start, end) {
+  let i = start;
+  while (i < end && buf[i] !== 0) i++;
+  return buf.subarray(start, i).toString('utf8');
+}
+
+export function patchElfFile(inPath, outPath) {
+  const buf = Buffer.from(fs.readFileSync(inPath));
+  const sections = parseElf64Sections(buf, inPath);
 
   const dynSec = sections.find((s) => s.type === 6); // SHT_DYNAMIC
   if (!dynSec) {

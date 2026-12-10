@@ -872,11 +872,51 @@
     ) {
       return null;
     }
-    if (lower.includes('ultra')) return { label: 'ULTRA', cls: 'is-ultra' };
+    if (lower.includes('ultra') || lower.includes('ge-ultra')) return { label: 'ULTRA', cls: 'is-ultra' };
     if (lower.includes('enterprise')) return { label: 'ENTERPRISE', cls: 'is-ultra' };
     if (lower.includes('team') || lower.includes('business')) return { label: 'TEAM', cls: 'is-pro' };
-    if (lower.includes('pro') || lower.includes('standard')) return { label: 'PRO', cls: 'is-pro' };
+    if (
+      lower.includes('pro') ||
+      lower.includes('standard') ||
+      lower.includes('g1-pro') ||
+      lower.includes('one ai') ||
+      lower.includes('premium')
+    ) {
+      return { label: 'PRO', cls: 'is-pro' };
+    }
     return { label: cleaned.toUpperCase(), cls: 'is-pro' };
+  }
+
+  function hasProModelEntitlement(report) {
+    if (Array.isArray(state.models) && state.models.some((m) => {
+      const id = String((m && m.id) || '').toLowerCase();
+      return id.includes('carbon') || id.includes('neon') || id.includes('orchestrator') || id.includes('opus');
+    })) {
+      return true;
+    }
+    if (report && Array.isArray(report.groups)) {
+      return report.groups.some((g) => {
+        const hay = (String(g.title || '') + ' ' + String(g.models_subtitle || '')).toLowerCase();
+        return hay.includes('carbon') || hay.includes('neon') || hay.includes('orchestrator') || hay.includes('claude');
+      });
+    }
+    return false;
+  }
+
+  function resolveSubscriptionBadge(report, includeFallback) {
+    const rawReportPlan = report && report.plan ? String(report.plan).trim() : '';
+    const rawAuthTier = state.auth && state.auth.subscription_tier ? String(state.auth.subscription_tier).trim() : '';
+    const explicitPaid = formatPaidTierBadge(rawReportPlan) || formatPaidTierBadge(rawAuthTier);
+    if (explicitPaid) return explicitPaid;
+
+    const combined = (rawReportPlan + ' ' + rawAuthTier).toLowerCase();
+    if (combined.includes('free')) {
+      return includeFallback ? { label: 'FREE', cls: '' } : null;
+    }
+    if (hasProModelEntitlement(report)) {
+      return { label: 'PRO', cls: 'is-pro' };
+    }
+    return includeFallback ? { label: 'ACTIVE', cls: 'is-pro' } : null;
   }
 
   function updateAuthUi() {
@@ -935,7 +975,7 @@
       else els.statusDot.classList.add('is-active');
     }
 
-    const paidBadge = authed ? formatPaidTierBadge(auth.subscription_tier) : null;
+    const paidBadge = authed ? resolveSubscriptionBadge(state.usageData, false) : null;
     els.tierBadge.className = 'cd-tier-badge';
     if (paidBadge) {
       els.tierBadge.textContent = paidBadge.label;
@@ -1243,7 +1283,7 @@
     els.topPopover.classList.remove('is-left');
     const auth = state.auth || {};
     const authed = Boolean(auth.authenticated);
-    const paidBadge = authed ? formatPaidTierBadge(auth.subscription_tier) : null;
+    const paidBadge = authed ? resolveSubscriptionBadge(state.usageData, false) : null;
     const badgeHtml = paidBadge
       ? '<span class="cd-tier-badge ' + paidBadge.cls + '">' + escapeHtml(paidBadge.label) + '</span>'
       : '';
@@ -2266,10 +2306,10 @@
       bodyHtml = '<div class="cd-usage-wrap">' + renderErrorOrVerifyHtml(errorMsg, verifyUrl) + '</div>';
     } else if (report) {
       const accountLabel = report.account || (state.auth && state.auth.email) || 'Google Account';
-      const paidBadge = formatPaidTierBadge(report.plan || (state.auth && state.auth.subscription_tier));
-      const badgeHtml = paidBadge
-        ? '<span class="cd-tier-badge ' + paidBadge.cls + '">' + escapeHtml(paidBadge.label) + '</span>'
-        : '<span class="cd-chip-badge">FREE</span>';
+      const resolvedBadge = resolveSubscriptionBadge(report, true);
+      const badgeHtml = resolvedBadge && resolvedBadge.cls
+        ? '<span class="cd-tier-badge ' + resolvedBadge.cls + '">' + escapeHtml(resolvedBadge.label) + '</span>'
+        : '<span class="cd-chip-badge">' + escapeHtml(resolvedBadge ? resolvedBadge.label : 'ACTIVE') + '</span>';
       const creditsHtml = report.credits
         ? '<span class="cd-usage-credits">Credits: ' + escapeHtml(report.credits) + '</span>'
         : '';
@@ -2895,9 +2935,11 @@
   }
 
   /* =========================================================================
-   * Real On-Device Run & Debug Workbench (HTML Live Preview + Node/Bash PTY)
-   * Hooks VS Code's Run & Debug Activity Bar icon, F5, and native ▶ Run key.
+   * Real On-Device Run & Debug Workbench
+   * (HTML Live Preview + Node.js/TS + Python 3 + Go/Yaegi + Interactive Git Bash)
+   * Hooks VS Code's Run & Debug Activity Bar/Sidebar, F5, and native ▶ Run key.
    * ========================================================================= */
+  const RUNNABLE_EXT_RE = /\.(html?|m?js|cjs|ts|py|go|sh)$/i;
   const runner = {
     open: false,
     targets: [],
@@ -2905,8 +2947,12 @@
     mode: 'console',
     running: false,
     debugActive: false,
+    debuggerKind: 'node',
+    isInteractiveShell: false,
     sessionId: null,
     ws: null,
+    pollTimer: null,
+    receivedWsData: false,
     consoleText: '',
     previewLogs: [],
     previewUrl: '',
@@ -2921,6 +2967,15 @@
 
   function shellSingleQuote(str) {
     return "'" + String(str || '').replace(/'/g, "'\\''") + "'";
+  }
+
+  function targetPrefixForFile(relPath) {
+    if (/\.html?$/i.test(relPath)) return 'HTML: ';
+    if (/\.py$/i.test(relPath)) return 'Python: ';
+    if (/\.go$/i.test(relPath)) return 'Go: ';
+    if (/\.ts$/i.test(relPath)) return 'TS: ';
+    if (/\.sh$/i.test(relPath)) return 'Bash: ';
+    return 'Node: ';
   }
 
   function getActiveEditorFileRel() {
@@ -2958,6 +3013,7 @@
           '<span class="cd-runner-status" id="cd-run-status">Idle</span>' +
         '</div>' +
         '<div class="cd-header-actions">' +
+          '<button type="button" class="cd-pill-btn" id="cd-run-bash-btn" title="Open interactive Git Bash terminal">&gt;_ Bash</button>' +
           '<button type="button" class="cd-pill-btn" id="cd-run-launch-btn" title="Create .vscode/launch.json">launch.json</button>' +
           '<button type="button" class="cd-icon-btn" id="cd-run-refresh-targets" title="Rescan workspace">&#x21bb;</button>' +
           '<button type="button" class="cd-icon-btn" id="cd-run-close" aria-label="Close">&#x2715;</button>' +
@@ -2968,7 +3024,7 @@
           '<select class="cd-runner-select" id="cd-run-target" aria-label="Target file or configuration"></select>' +
         '</div>' +
         '<div class="cd-runner-row" id="cd-run-custom-row" style="display:none">' +
-          '<input type="text" class="cd-runner-input" id="cd-run-custom-cmd" placeholder="Command (e.g. node index.js, bash build.sh)" />' +
+          '<input type="text" class="cd-runner-input" id="cd-run-custom-cmd" placeholder="Command (e.g. python3 main.py, go version, node index.js, git status)" />' +
         '</div>' +
         '<div class="cd-runner-btns">' +
           '<button type="button" class="cd-run-primary" id="cd-run-start">&#x25B6; Run</button>' +
@@ -2982,19 +3038,12 @@
         '<div style="flex:1"></div>' +
         '<button type="button" class="cd-pill-btn" id="cd-run-clear" style="margin-bottom:6px">Clear</button>' +
       '</div>' +
-      '<div class="cd-debug-stepbar is-hidden" id="cd-debug-stepbar">' +
-        '<button type="button" class="cd-step-btn" data-dbg-cmd="c">Cont (c)</button>' +
-        '<button type="button" class="cd-step-btn" data-dbg-cmd="n">Next (n)</button>' +
-        '<button type="button" class="cd-step-btn" data-dbg-cmd="s">Step (s)</button>' +
-        '<button type="button" class="cd-step-btn" data-dbg-cmd="o">Out (o)</button>' +
-        '<button type="button" class="cd-step-btn" data-dbg-cmd="bt">Stack (bt)</button>' +
-        '<button type="button" class="cd-step-btn" data-dbg-cmd="list(8)">List</button>' +
-      '</div>' +
+      '<div class="cd-debug-stepbar is-hidden" id="cd-debug-stepbar"></div>' +
       '<div class="cd-runner-body">' +
         '<div class="cd-runner-console-wrap" id="cd-run-console-wrap">' +
-          '<pre class="cd-runner-console" id="cd-run-console">Pilih file HTML, JS/TS, Bash, atau script di atas lalu tekan Run atau Debug.</pre>' +
+          '<pre class="cd-runner-console" id="cd-run-console">Pilih file HTML, Node/TS, Python, Go, Bash, atau klik &gt;_ Bash untuk terminal Git Bash interaktif.</pre>' +
           '<form class="cd-runner-stdin" id="cd-run-stdin-form">' +
-            '<input type="text" class="cd-runner-input" id="cd-run-stdin" placeholder="Kirim input stdin atau perintah debugger…" autocomplete="off" />' +
+            '<input type="text" class="cd-runner-input" id="cd-run-stdin" placeholder="Ketik perintah bash / stdin / debugger lalu Enter…" autocomplete="off" />' +
             '<button type="submit" class="cd-pill-btn">Send</button>' +
           '</form>' +
         '</div>' +
@@ -3021,6 +3070,7 @@
       btnStart: document.getElementById('cd-run-start'),
       btnDebug: document.getElementById('cd-run-debug-btn'),
       btnStop: document.getElementById('cd-run-stop'),
+      btnBash: document.getElementById('cd-run-bash-btn'),
       btnLaunch: document.getElementById('cd-run-launch-btn'),
       btnRefresh: document.getElementById('cd-run-refresh-targets'),
       btnClose: document.getElementById('cd-run-close'),
@@ -3040,6 +3090,31 @@
       fixBar: document.getElementById('cd-run-fix-bar'),
       fixBtn: document.getElementById('cd-run-fix-btn')
     };
+    renderDebugStepBar('node');
+  }
+
+  function renderDebugStepBar(kind) {
+    runner.debuggerKind = kind || 'node';
+    const cmds = kind === 'pdb'
+      ? [
+          { cmd: 'c', label: 'Cont (c)' },
+          { cmd: 'n', label: 'Next (n)' },
+          { cmd: 's', label: 'Step (s)' },
+          { cmd: 'r', label: 'Return (r)' },
+          { cmd: 'w', label: 'Where (w)' },
+          { cmd: 'l', label: 'List (l)' }
+        ]
+      : [
+          { cmd: 'c', label: 'Cont (c)' },
+          { cmd: 'n', label: 'Next (n)' },
+          { cmd: 's', label: 'Step (s)' },
+          { cmd: 'o', label: 'Out (o)' },
+          { cmd: 'bt', label: 'Stack (bt)' },
+          { cmd: 'list(8)', label: 'List' }
+        ];
+    runner.els.stepBar.innerHTML = cmds
+      .map((item) => '<button type="button" class="cd-step-btn" data-dbg-cmd="' + escapeHtml(item.cmd) + '">' + escapeHtml(item.label) + '</button>')
+      .join('');
   }
 
   function setRunnerTab(tab) {
@@ -3104,10 +3179,10 @@
     }
 
     const activeRel = getActiveEditorFileRel();
-    if (activeRel && /\.(html?|m?js|cjs|ts|sh)$/i.test(activeRel)) {
+    if (activeRel && RUNNABLE_EXT_RE.test(activeRel)) {
       pushTarget({
         id: 'file:' + activeRel,
-        kind: /\.(html?)$/i.test(activeRel) ? 'html' : 'file',
+        kind: /\.html?$/i.test(activeRel) ? 'html' : 'file',
         relPath: activeRel,
         label: 'Active: ' + activeRel
       });
@@ -3151,42 +3226,83 @@
                 id: 'pkg:' + name,
                 kind: 'command',
                 command: String(pkg.scripts[name]),
-                label: 'script: ' + name + ' (' + String(pkg.scripts[name]).slice(0, 32) + ')'
+                label: 'npm script: ' + name + ' (' + String(pkg.scripts[name]).slice(0, 32) + ')'
               });
             });
           }
         } catch (_) {}
       }
 
-      // 3. Scan workspace files via /api/agent/workspace-files
-      try {
-        const params = new URLSearchParams({ workspace: ws, limit: '30' });
-        const resp = await apiFetch('/api/agent/workspace-files?' + params.toString(), { method: 'GET' });
-        const data = await resp.json().catch(() => ({}));
-        const files = Array.isArray(data.files) ? data.files : [];
-        const runnable = files
-          .filter((f) => !f.is_dir && /\.(html?|m?js|cjs|ts|sh)$/i.test(f.relative_path || f.name || ''))
-          .sort((a, b) => {
-            const pa = /^(index\.html?|main\.(js|ts)|app\.(js|ts))$/i.test(a.name) ? 0 : 1;
-            const pb = /^(index\.html?|main\.(js|ts)|app\.(js|ts))$/i.test(b.name) ? 0 : 1;
-            return pa - pb || (a.relative_path || '').localeCompare(b.relative_path || '');
-          });
-        runnable.forEach((f) => {
-          const rel = f.relative_path || f.name;
-          pushTarget({
-            id: 'file:' + rel,
-            kind: /\.(html?)$/i.test(rel) ? 'html' : 'file',
-            relPath: rel,
-            label: (/\.(html?)$/i.test(rel) ? 'HTML: ' : 'File: ') + rel
-          });
+      // 3. Check go.mod for Go build/vet target
+      const goModRaw = await readWorkspaceTextFile(ws + '/go.mod');
+      if (goModRaw) {
+        pushTarget({
+          id: 'go:build',
+          kind: 'command',
+          command: 'go vet ./... && go build ./...',
+          label: 'Go Project: go vet && go build ./...'
         });
+      }
+
+      // 4. Scan workspace files via /api/agent/files (returns array directly)
+      let scannedFiles = [];
+      try {
+        const params = new URLSearchParams({ q: '', workspace: ws, limit: '80' });
+        const resp = await apiFetch('/api/agent/files?' + params.toString(), { method: 'GET' });
+        if (resp.ok) {
+          const data = await resp.json().catch(() => []);
+          scannedFiles = Array.isArray(data) ? data : (Array.isArray(data.files) ? data.files : []);
+        }
       } catch (_) {}
+
+      // Fallback to direct fs.readDirectory on workspace root if search returned nothing
+      if (scannedFiles.length === 0) {
+        try {
+          const resp = await apiFetch('/api/fs/rpc', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ method: 'fs.readDirectory', params: { path: ws } })
+          });
+          const data = await resp.json().catch(() => ({}));
+          if (resp.ok && data && data.ok && Array.isArray(data.result)) {
+            scannedFiles = data.result.map((entry) => ({
+              name: entry.name,
+              relative_path: entry.name,
+              is_dir: (entry.type & 2) !== 0
+            }));
+          }
+        } catch (_) {}
+      }
+
+      const runnable = scannedFiles
+        .filter((f) => f && !f.is_dir && RUNNABLE_EXT_RE.test(f.relative_path || f.name || ''))
+        .sort((a, b) => {
+          const entryRe = /^(index\.html?|main\.(py|go|js|ts)|app\.(py|js|ts)|server\.(js|ts|py|go))$/i;
+          const pa = entryRe.test(a.name || '') ? 0 : 1;
+          const pb = entryRe.test(b.name || '') ? 0 : 1;
+          return pa - pb || (a.relative_path || '').localeCompare(b.relative_path || '');
+        });
+
+      runnable.forEach((f) => {
+        const rel = f.relative_path || f.name;
+        pushTarget({
+          id: 'file:' + rel,
+          kind: /\.html?$/i.test(rel) ? 'html' : 'file',
+          relPath: rel,
+          label: targetPrefixForFile(rel) + rel
+        });
+      });
     }
 
     pushTarget({
+      id: 'shell:bash',
+      kind: 'shell',
+      label: 'Terminal: Interactive Git Bash (git / node / python3 / go)'
+    });
+    pushTarget({
       id: 'custom',
       kind: 'custom',
-      label: 'Custom command (node / bash / git)…'
+      label: 'Custom command (node / python3 / go / bash / git)…'
     });
 
     runner.targets = list;
@@ -3201,6 +3317,9 @@
 
   function buildCommandForTarget(target, debugMode) {
     if (!target) return null;
+    if (target.kind === 'shell') {
+      return { type: 'pty', command: null, interactiveDebug: false, isShell: true };
+    }
     if (target.kind === 'custom') {
       const cmd = (runner.els.customCmd.value || '').trim();
       return cmd ? { type: 'pty', command: cmd, interactiveDebug: false } : null;
@@ -3213,6 +3332,22 @@
     }
     const rel = target.relPath || '';
     const q = shellSingleQuote(rel);
+    if (/\.py$/i.test(rel)) {
+      return {
+        type: 'pty',
+        command: (debugMode ? 'python3 -m pdb ' : 'python3 ') + q,
+        interactiveDebug: Boolean(debugMode),
+        debuggerKind: 'pdb'
+      };
+    }
+    if (/\.go$/i.test(rel)) {
+      const runGo = 'if command -v yaegi >/dev/null 2>&1; then yaegi ' + q + '; else go run ' + q + '; fi';
+      return {
+        type: 'pty',
+        command: debugMode ? ('go vet ' + q + ' && ' + runGo) : runGo,
+        interactiveDebug: false
+      };
+    }
     if (/\.sh$/i.test(rel)) {
       return { type: 'pty', command: (debugMode ? 'bash -x ' : 'bash ') + q, interactiveDebug: false };
     }
@@ -3220,17 +3355,68 @@
       return {
         type: 'pty',
         command: (debugMode ? 'node inspect --experimental-strip-types ' : 'node --experimental-strip-types --enable-source-maps ') + q,
-        interactiveDebug: Boolean(debugMode)
+        interactiveDebug: Boolean(debugMode),
+        debuggerKind: 'node'
       };
     }
     return {
       type: 'pty',
       command: (debugMode ? 'node inspect ' : 'node --enable-source-maps ') + q,
-      interactiveDebug: Boolean(debugMode)
+      interactiveDebug: Boolean(debugMode),
+      debuggerKind: 'node'
     };
   }
 
+  function clearRunnerPoll() {
+    if (runner.pollTimer) {
+      clearInterval(runner.pollTimer);
+      runner.pollTimer = null;
+    }
+  }
+
+  async function syncRunnerOutputSnapshot(sid, headerPrefix) {
+    if (!sid) return null;
+    try {
+      const resp = await apiFetch(
+        '/api/pty/sessions/' + encodeURIComponent(sid) + '/output?strip_ansi=true&max_bytes=65536',
+        { method: 'GET' }
+      );
+      if (!resp.ok) return null;
+      const data = await resp.json();
+      if (data && typeof data.output === 'string') {
+        const fullText = (headerPrefix || '') + data.output;
+        if (fullText.length > runner.consoleText.length || !runner.receivedWsData) {
+          runner.consoleText = fullText;
+          runner.els.consolePre.textContent = runner.consoleText;
+          runner.els.consolePre.scrollTop = runner.els.consolePre.scrollHeight;
+        }
+      }
+      if (data && data.alive === false && runner.running && runner.sessionId === sid) {
+        finishRunnerSession(data.exit_code);
+      }
+      return data;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  function finishRunnerSession(exitCode) {
+    clearRunnerPoll();
+    if (!runner.running) return;
+    runner.running = false;
+    runner.debugActive = false;
+    runner.isInteractiveShell = false;
+    runner.lastExitCode = exitCode;
+    const ok = exitCode === 0 || exitCode == null;
+    appendRunnerConsole('\n--- Process exited with code ' + (exitCode == null ? '?' : exitCode) + ' ---\n');
+    setRunnerStatus(ok ? 'Exited (0)' : ('Exit ' + exitCode), ok ? '' : 'error');
+    if (!ok) {
+      runner.els.fixBar.classList.remove('is-hidden');
+    }
+  }
+
   async function stopRunnerProcess() {
+    clearRunnerPoll();
     if (runner.ws) {
       try {
         if (runner.ws.readyState === WebSocket.OPEN) {
@@ -3249,7 +3435,21 @@
     }
     runner.running = false;
     runner.debugActive = false;
+    runner.isInteractiveShell = false;
     setRunnerStatus('Stopped', '');
+  }
+
+  async function openInteractiveBash() {
+    runner.selectedId = 'shell:bash';
+    if (runner.els.target) {
+      const opt = runner.els.target.querySelector('option[value="shell:bash"]');
+      if (opt) runner.els.target.value = 'shell:bash';
+    }
+    if (runner.els.customRow) runner.els.customRow.style.display = 'none';
+    await startRunner(false);
+    window.setTimeout(() => {
+      if (runner.els.stdinInput) runner.els.stdinInput.focus();
+    }, 120);
   }
 
   async function startRunner(debugMode) {
@@ -3287,21 +3487,31 @@
 
     await stopRunnerProcess();
     setRunnerTab('console');
-    runner.consoleText = '$ ' + plan.command + '\n';
+    if (plan.debuggerKind) {
+      renderDebugStepBar(plan.debuggerKind);
+    }
+    const headerPrefix = plan.isShell
+      ? 'SukiCode Git Bash — git, bash, node, npm, python3, go, yaegi, agy siap dipakai.\n$ '
+      : ('$ ' + plan.command + '\n');
+    runner.consoleText = headerPrefix;
     runner.els.consolePre.textContent = runner.consoleText;
+    runner.receivedWsData = false;
 
-    const sid = 'run-' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
+    const sid = (plan.isShell ? 'bash-' : 'run-') + Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
     try {
+      const bodyPayload = {
+        session_id: sid,
+        cwd: getWorkspace() || undefined,
+        cols: 80,
+        rows: 26
+      };
+      if (plan.command) {
+        bodyPayload.command = plan.command;
+      }
       const resp = await apiFetch('/api/pty/sessions', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          session_id: sid,
-          cwd: getWorkspace() || undefined,
-          cols: 80,
-          rows: 26,
-          command: plan.command
-        })
+        body: JSON.stringify(bodyPayload)
       });
       const info = await resp.json().catch(() => ({}));
       if (!resp.ok) {
@@ -3311,12 +3521,14 @@
         return;
       }
 
-      runner.sessionId = info.session_id || sid;
+      const activeSid = info.session_id || sid;
+      runner.sessionId = activeSid;
       runner.running = true;
       runner.debugActive = Boolean(plan.interactiveDebug);
-      setRunnerStatus(plan.interactiveDebug ? 'Debugging' : 'Running', 'running');
+      runner.isInteractiveShell = Boolean(plan.isShell);
+      setRunnerStatus(plan.isShell ? 'Git Bash' : (plan.interactiveDebug ? 'Debugging' : 'Running'), 'running');
 
-      const wsUrl = buildWsUrl('/ws/pty/' + encodeURIComponent(runner.sessionId), { replay: 'true' });
+      const wsUrl = buildWsUrl('/ws/pty/' + encodeURIComponent(activeSid), { replay: 'true' });
       const ws = new WebSocket(wsUrl);
       ws.binaryType = 'arraybuffer';
       runner.ws = ws;
@@ -3324,6 +3536,7 @@
 
       ws.onmessage = (evt) => {
         if (evt.data instanceof ArrayBuffer) {
+          runner.receivedWsData = true;
           const text = stripAnsiLite(decoder.decode(evt.data, { stream: true }));
           if (text) appendRunnerConsole(text);
           return;
@@ -3331,27 +3544,44 @@
         try {
           const msg = JSON.parse(evt.data);
           if (msg.type === 'exit') {
-            runner.running = false;
-            runner.debugActive = false;
-            runner.lastExitCode = msg.exit_code;
-            const ok = msg.exit_code === 0 || msg.exit_code == null;
-            appendRunnerConsole('\n--- Process exited with code ' + (msg.exit_code == null ? '?' : msg.exit_code) + ' ---\n');
-            setRunnerStatus(ok ? 'Exited (0)' : ('Exit ' + msg.exit_code), ok ? '' : 'error');
-            if (!ok) {
-              runner.els.fixBar.classList.remove('is-hidden');
-            }
+            finishRunnerSession(msg.exit_code);
           }
         } catch (_) {}
       };
 
-      ws.onclose = () => {
-        if (runner.ws === ws) runner.ws = null;
-        if (runner.running) {
-          runner.running = false;
-          runner.debugActive = false;
-          setRunnerStatus('Done', '');
+      ws.onerror = () => {
+        if (runner.sessionId === activeSid && !runner.pollTimer) {
+          runner.pollTimer = window.setInterval(() => {
+            if (runner.sessionId !== activeSid || !runner.running) {
+              clearRunnerPoll();
+              return;
+            }
+            syncRunnerOutputSnapshot(activeSid, headerPrefix);
+          }, 450);
         }
       };
+
+      ws.onclose = () => {
+        if (runner.ws === ws) runner.ws = null;
+        if (runner.sessionId === activeSid) {
+          syncRunnerOutputSnapshot(activeSid, headerPrefix).then((snap) => {
+            if (runner.sessionId === activeSid && runner.running) {
+              if (!snap || snap.alive === false) {
+                finishRunnerSession(snap ? snap.exit_code : 0);
+              }
+            }
+          });
+        }
+      };
+
+      // Safety snapshot for ultra-fast commands that finish right after spawn
+      if (!plan.isShell) {
+        window.setTimeout(() => {
+          if (runner.sessionId === activeSid && !runner.receivedWsData) {
+            syncRunnerOutputSnapshot(activeSid, headerPrefix);
+          }
+        }, 500);
+      }
     } catch (err) {
       appendRunnerConsole('\n[Error] ' + err.message + '\n');
       setRunnerStatus('Error', 'error');
@@ -3360,7 +3590,18 @@
   }
 
   function sendRunnerInput(text) {
-    if (!runner.ws || runner.ws.readyState !== WebSocket.OPEN) return;
+    if (!runner.ws || runner.ws.readyState !== WebSocket.OPEN) {
+      if (!runner.running && text.trim()) {
+        // Auto-launch custom command if user typed in the console input while idle
+        runner.selectedId = 'custom';
+        runner.els.customCmd.value = text.trim();
+        startRunner(false);
+      }
+      return;
+    }
+    if (runner.isInteractiveShell) {
+      appendRunnerConsole(text + '\n');
+    }
     runner.ws.send(JSON.stringify({ type: 'input', data: text + '\n' }));
   }
 
@@ -3368,14 +3609,18 @@
     const ws = (getWorkspace() || '').replace(/\/+$/, '');
     if (!ws) return;
     const activeRel = getActiveEditorFileRel() || 'index.js';
+    let runtimeExec = 'node';
+    if (/\.py$/i.test(activeRel)) runtimeExec = 'python3';
+    else if (/\.go$/i.test(activeRel)) runtimeExec = 'yaegi';
+    else if (/\.sh$/i.test(activeRel)) runtimeExec = 'bash';
     const launchObj = {
       version: '0.2.0',
       configurations: [
         {
-          type: 'node',
+          type: runtimeExec === 'python3' ? 'python' : (runtimeExec === 'yaegi' ? 'go' : 'node'),
           request: 'launch',
           name: 'Run ' + basename(activeRel),
-          runtimeExecutable: /\.sh$/i.test(activeRel) ? 'bash' : 'node',
+          runtimeExecutable: runtimeExec,
           program: '${workspaceFolder}/' + activeRel,
           args: []
         }
@@ -3411,6 +3656,38 @@
     }
   }
 
+  function injectDebugSidebarBanner() {
+    const debugView = document.querySelector(
+      '.part.sidebar [id*="workbench.view.debug"], .part.sidebar .debug-view-content, .part.sidebar .welcome-view-content'
+    );
+    if (!debugView) return;
+    const sidebar = debugView.closest('.part.sidebar');
+    if (!sidebar) return;
+    const headerTitle = (sidebar.querySelector('.title-label h2, .composite.title h2')?.textContent || '').toLowerCase();
+    const isDebugView = headerTitle.includes('run and debug') || headerTitle.includes('debug') || Boolean(sidebar.querySelector('[id*="workbench.view.debug"]'));
+    if (!isDebugView || sidebar.querySelector('#cd-debug-sidebar-cta')) return;
+
+    const card = document.createElement('div');
+    card.id = 'cd-debug-sidebar-cta';
+    card.className = 'cd-debug-sidebar-cta';
+    card.innerHTML =
+      '<div class="cd-debug-cta-title">SukiCode Native Runner</div>' +
+      '<p class="cd-debug-cta-desc">Jalankan &amp; debug HTML, Node/TS, Python 3, Go, dan Git Bash langsung di HP.</p>' +
+      '<div class="cd-debug-cta-btns">' +
+        '<button type="button" class="cd-run-primary" data-cd-open-runner="1">&#x25B6; Run &amp; Debug</button>' +
+        '<button type="button" class="cd-pill-btn" data-cd-open-bash="1">&gt;_ Git Bash</button>' +
+      '</div>';
+    card.addEventListener('click', (ev) => {
+      if (ev.target.closest('[data-cd-open-bash]')) {
+        setRunnerOpen(true, { openBash: true });
+      } else if (ev.target.closest('[data-cd-open-runner]')) {
+        setRunnerOpen(true);
+      }
+    });
+    const host = sidebar.querySelector('.content') || debugView;
+    host.insertBefore(card, host.firstChild);
+  }
+
   function setRunnerOpen(nextOpen, opts) {
     runner.open = Boolean(nextOpen);
     if (runner.open && state.open) {
@@ -3419,7 +3696,9 @@
     runner.els.drawer.classList.toggle('is-open', runner.open);
     if (runner.open) {
       scanRunnerTargets().then(() => {
-        if (opts && opts.autoRun) {
+        if (opts && opts.openBash) {
+          openInteractiveBash();
+        } else if (opts && opts.autoRun) {
           startRunner(Boolean(opts.debug));
         }
       });
@@ -3430,6 +3709,7 @@
     const r = runner.els;
     r.btnClose.addEventListener('click', () => setRunnerOpen(false));
     r.btnRefresh.addEventListener('click', () => scanRunnerTargets());
+    r.btnBash.addEventListener('click', () => openInteractiveBash());
     r.btnLaunch.addEventListener('click', () => createLaunchJson());
     r.btnStart.addEventListener('click', () => startRunner(false));
     r.btnDebug.addEventListener('click', () => startRunner(true));
@@ -3493,14 +3773,29 @@
     // Intercept VS Code's built-in Run and Debug Activity Bar icon & empty debug CTA
     document.addEventListener('click', (e) => {
       const el = e.target && e.target.closest
-        ? e.target.closest('.part.activitybar a.codicon-debug-alt, .part.activitybar [aria-label*="Run and Debug"], .part.sidebar .welcome-view-content a.monaco-button')
+        ? e.target.closest(
+            '.part.activitybar [class*="codicon-debug"], ' +
+            '.part.activitybar [aria-label*="Run and Debug"], ' +
+            '.part.activitybar [title*="Run and Debug"], ' +
+            '.part.sidebar .welcome-view-content .monaco-button, ' +
+            '.part.sidebar .debug-start-action'
+          )
         : null;
       if (!el) return;
-      const label = ((el.getAttribute('aria-label') || el.textContent || '') + ' ' + (el.className || '')).toLowerCase();
+      const label = (
+        (el.getAttribute('aria-label') || el.getAttribute('title') || el.textContent || '') +
+        ' ' +
+        (el.className || '')
+      ).toLowerCase();
       if (label.includes('debug') || label.includes('run and debug') || label.includes('codicon-debug')) {
         setRunnerOpen(true);
       }
     }, true);
+
+    // Watch VS Code sidebar to inject a quick-launch card in the Debug view
+    const debugObserver = new MutationObserver(() => injectDebugSidebarBanner());
+    debugObserver.observe(document.body, { childList: true, subtree: true });
+    injectDebugSidebarBanner();
 
     // Keyboard shortcut F5 / Ctrl+F5
     window.addEventListener('keydown', (e) => {

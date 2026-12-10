@@ -328,6 +328,12 @@ impl PtyManager {
                 }
                 return Ok(existing);
             }
+            // Preserve finished one-shot runner sessions (`run-*`) so a late-connecting
+            // WebSocket still receives the buffered output and real exit code instead of
+            // discarding the output and spawning an empty interactive shell.
+            if validated.starts_with("run-") {
+                return Ok(existing);
+            }
         }
         self.create_session(CreateSessionOptions {
             session_id: Some(validated),
@@ -488,55 +494,79 @@ mod platform {
     };
     use tokio::sync::Mutex as AsyncMutex;
 
-    pub(super) struct PlatformPty {
-        master_ctl: Arc<Mutex<Option<OwnedFd>>>,
-        writer: Arc<AsyncMutex<Option<File>>>,
+    pub(super) enum PlatformPty {
+        Pty {
+            master_ctl: Arc<Mutex<Option<OwnedFd>>>,
+            writer: Arc<AsyncMutex<Option<File>>>,
+        },
+        Pipe {
+            stdin_writer: Arc<AsyncMutex<Option<std::process::ChildStdin>>>,
+        },
     }
 
     impl PlatformPty {
         pub(super) async fn write(&self, data: Vec<u8>) -> Result<(), PtyError> {
-            let writer_arc = Arc::clone(&self.writer);
-            let mut guard = writer_arc.lock().await;
-            let Some(file) = guard.as_mut() else {
-                return Err(PtyError::SessionClosed);
-            };
-            let cloned = file
-                .try_clone()
-                .map_err(|e| PtyError::Io(format!("failed to duplicate PTY writer fd: {e}")))?;
-            drop(guard);
+            match self {
+                Self::Pty { writer, .. } => {
+                    let writer_arc = Arc::clone(writer);
+                    let mut guard = writer_arc.lock().await;
+                    let Some(file) = guard.as_mut() else {
+                        return Err(PtyError::SessionClosed);
+                    };
+                    let cloned = file
+                        .try_clone()
+                        .map_err(|e| PtyError::Io(format!("failed to duplicate PTY writer fd: {e}")))?;
+                    drop(guard);
 
-            tokio::task::spawn_blocking(move || {
-                let mut f = cloned;
-                f.write_all(&data)
-                    .map_err(|e| PtyError::Io(format!("PTY write error: {e}")))
-            })
-            .await
-            .map_err(|e| PtyError::Io(format!("PTY write task failed: {e}")))?
+                    tokio::task::spawn_blocking(move || {
+                        let mut f = cloned;
+                        f.write_all(&data)
+                            .map_err(|e| PtyError::Io(format!("PTY write error: {e}")))
+                    })
+                    .await
+                    .map_err(|e| PtyError::Io(format!("PTY write task failed: {e}")))?
+                }
+                Self::Pipe { stdin_writer } => {
+                    let writer_arc = Arc::clone(stdin_writer);
+                    let mut guard = writer_arc.lock().await;
+                    let Some(stdin) = guard.as_mut() else {
+                        return Err(PtyError::SessionClosed);
+                    };
+                    stdin
+                        .write_all(&data)
+                        .and_then(|_| stdin.flush())
+                        .map_err(|e| PtyError::Io(format!("pipe write error: {e}")))
+                }
+            }
         }
 
         pub(super) fn resize(&self, cols: u16, rows: u16) -> Result<(), PtyError> {
-            let guard = self
-                .master_ctl
-                .lock()
-                .map_err(|_| PtyError::Io("PTY control lock poisoned".to_string()))?;
-            let Some(fd) = guard.as_ref() else {
-                return Err(PtyError::SessionClosed);
-            };
-            let ws = libc::winsize {
-                ws_row: rows,
-                ws_col: cols,
-                ws_xpixel: 0,
-                ws_ypixel: 0,
-            };
-            // SAFETY: `fd` is a valid open PTY master descriptor owned by `guard`.
-            let rc = unsafe { libc::ioctl(fd.as_raw_fd(), libc::TIOCSWINSZ as _, &ws) };
-            if rc != 0 {
-                return Err(PtyError::Io(format!(
-                    "TIOCSWINSZ failed: {}",
-                    std::io::Error::last_os_error()
-                )));
+            match self {
+                Self::Pty { master_ctl, .. } => {
+                    let guard = master_ctl
+                        .lock()
+                        .map_err(|_| PtyError::Io("PTY control lock poisoned".to_string()))?;
+                    let Some(fd) = guard.as_ref() else {
+                        return Err(PtyError::SessionClosed);
+                    };
+                    let ws = libc::winsize {
+                        ws_row: rows,
+                        ws_col: cols,
+                        ws_xpixel: 0,
+                        ws_ypixel: 0,
+                    };
+                    // SAFETY: `fd` is a valid open PTY master descriptor owned by `guard`.
+                    let rc = unsafe { libc::ioctl(fd.as_raw_fd(), libc::TIOCSWINSZ as _, &ws) };
+                    if rc != 0 {
+                        return Err(PtyError::Io(format!(
+                            "TIOCSWINSZ failed: {}",
+                            std::io::Error::last_os_error()
+                        )));
+                    }
+                    Ok(())
+                }
+                Self::Pipe { .. } => Ok(()),
             }
-            Ok(())
         }
 
         pub(super) fn send_signal(&self, shared: &SharedState, name: &str) -> Result<(), PtyError> {
@@ -564,7 +594,7 @@ mod platform {
         pub(super) async fn terminate(&self, shared: &SharedState) {
             let pid = shared.child_pid.load(Ordering::Acquire);
             if pid > 0 {
-                // SAFETY: `pid` is the process group leader of the spawned PTY shell.
+                // SAFETY: `pid` is the process group leader of the spawned child.
                 unsafe {
                     libc::kill(-(pid as libc::pid_t), libc::SIGHUP);
                 }
@@ -588,9 +618,16 @@ mod platform {
                     }
                 }
             }
-            *self.writer.lock().await = None;
-            if let Ok(mut ctl) = self.master_ctl.lock() {
-                *ctl = None;
+            match self {
+                Self::Pty { master_ctl, writer } => {
+                    *writer.lock().await = None;
+                    if let Ok(mut ctl) = master_ctl.lock() {
+                        *ctl = None;
+                    }
+                }
+                Self::Pipe { stdin_writer } => {
+                    *stdin_writer.lock().await = None;
+                }
             }
         }
     }
@@ -622,10 +659,10 @@ mod platform {
             )
         };
         if rc != 0 {
-            return Err(PtyError::Io(format!(
-                "openpty failed: {}",
-                std::io::Error::last_os_error()
-            )));
+            // Android 10-15 SELinux `untrusted_app` policies on some OEM ROMs deny
+            // `/dev/pts` slave opening. Seamlessly fall back to piped stdio so Run &
+            // Debug and terminal execution still work reliably on every Android phone.
+            return spawn_piped_shell(config, session_id, cwd, command);
         }
 
         // SAFETY: `openpty` returned 0 so both descriptors are valid and newly owned.
@@ -700,6 +737,7 @@ mod platform {
 
         let read_shared = Arc::clone(&shared);
         let thread_suffix: String = session_id.chars().take(8).collect();
+        let (read_done_tx, read_done_rx) = std::sync::mpsc::channel::<()>();
         let _ = std::thread::Builder::new()
             .name(format!("pty-r-{thread_suffix}"))
             .spawn(move || {
@@ -713,6 +751,7 @@ mod platform {
                         Err(_) => break,
                     }
                 }
+                let _ = read_done_tx.send(());
             });
 
         let wait_shared = Arc::clone(&shared);
@@ -722,6 +761,8 @@ mod platform {
             .name(format!("pty-w-{thread_suffix}"))
             .spawn(move || {
                 let code = child.wait().ok().and_then(|s| s.code());
+                // Allow the PTY reader thread to drain buffered output before emitting Exit.
+                let _ = read_done_rx.recv_timeout(Duration::from_millis(250));
                 wait_shared.mark_exited(code);
                 if let Ok(mut ctl) = ctl_for_wait.lock() {
                     *ctl = None;
@@ -731,9 +772,117 @@ mod platform {
         Ok((
             shell_display,
             shared,
-            PlatformPty {
+            PlatformPty::Pty {
                 master_ctl,
                 writer: Arc::new(AsyncMutex::new(Some(File::from(write_fd)))),
+            },
+        ))
+    }
+
+    fn spawn_piped_shell(
+        config: &EngineConfig,
+        session_id: &str,
+        cwd: &Path,
+        command: Option<&str>,
+    ) -> Result<(String, Arc<SharedState>, PlatformPty), PtyError> {
+        let (shell_bin, shell_argv0, shell_args) = resolve_unix_shell(config, command);
+        let shell_display = shell_bin.to_string_lossy().into_owned();
+
+        let mut cmd = std::process::Command::new(&shell_bin);
+        cmd.arg0(&shell_argv0)
+            .args(&shell_args)
+            .current_dir(cwd)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .env("TERM", "xterm-256color")
+            .env("SHELL", &shell_display)
+            .env("ENV", &config.profile_path)
+            .env("CODEDROID_TERMINAL_ID", session_id);
+
+        for (k, v) in config.child_env() {
+            cmd.env(k, v);
+        }
+
+        // SAFETY: `setsid` and default signal handlers are async-signal-safe.
+        unsafe {
+            cmd.pre_exec(|| {
+                let _ = libc::setsid();
+                for sig in [libc::SIGPIPE, libc::SIGINT, libc::SIGQUIT] {
+                    libc::signal(sig, libc::SIG_DFL);
+                }
+                Ok(())
+            });
+        }
+
+        let mut child = cmd.spawn().map_err(|e| {
+            PtyError::Io(format!("failed to spawn shell {shell_display}: {e}"))
+        })?;
+        let pid = child.id() as i32;
+        let shared = Arc::new(SharedState::new(pid));
+        let stdin_pipe = child.stdin.take();
+        let stdout_pipe = child.stdout.take();
+        let stderr_pipe = child.stderr.take();
+        let thread_suffix: String = session_id.chars().take(8).collect();
+
+        let (out_done_tx, out_done_rx) = std::sync::mpsc::channel::<()>();
+        if let Some(mut stdout) = stdout_pipe {
+            let s = Arc::clone(&shared);
+            let tx = out_done_tx.clone();
+            let _ = std::thread::Builder::new()
+                .name(format!("pipe-o-{thread_suffix}"))
+                .spawn(move || {
+                    let mut buf = [0u8; 8192];
+                    loop {
+                        match stdout.read(&mut buf) {
+                            Ok(0) => break,
+                            Ok(n) => s.push_output(&buf[..n]),
+                            Err(err) if err.kind() == std::io::ErrorKind::Interrupted => continue,
+                            Err(_) => break,
+                        }
+                    }
+                    let _ = tx.send(());
+                });
+        } else {
+            let _ = out_done_tx.send(());
+        }
+        let (err_done_tx, err_done_rx) = std::sync::mpsc::channel::<()>();
+        if let Some(mut stderr) = stderr_pipe {
+            let s = Arc::clone(&shared);
+            let tx = err_done_tx.clone();
+            let _ = std::thread::Builder::new()
+                .name(format!("pipe-e-{thread_suffix}"))
+                .spawn(move || {
+                    let mut buf = [0u8; 8192];
+                    loop {
+                        match stderr.read(&mut buf) {
+                            Ok(0) => break,
+                            Ok(n) => s.push_output(&buf[..n]),
+                            Err(err) if err.kind() == std::io::ErrorKind::Interrupted => continue,
+                            Err(_) => break,
+                        }
+                    }
+                    let _ = tx.send(());
+                });
+        } else {
+            let _ = err_done_tx.send(());
+        }
+
+        let wait_shared = Arc::clone(&shared);
+        let _ = std::thread::Builder::new()
+            .name(format!("pipe-w-{thread_suffix}"))
+            .spawn(move || {
+                let code = child.wait().ok().and_then(|s| s.code());
+                let _ = out_done_rx.recv_timeout(Duration::from_millis(250));
+                let _ = err_done_rx.recv_timeout(Duration::from_millis(250));
+                wait_shared.mark_exited(code);
+            });
+
+        Ok((
+            shell_display,
+            shared,
+            PlatformPty::Pipe {
+                stdin_writer: Arc::new(AsyncMutex::new(stdin_pipe)),
             },
         ))
     }

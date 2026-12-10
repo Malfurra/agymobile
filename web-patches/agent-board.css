@@ -2793,3 +2793,39 @@ body {
 .cd-runner-footer-bar.is-hidden {
   display: none;
 }
+
+.cd-debug-sidebar-cta {
+  margin: 10px 12px 12px;
+  padding: 12px;
+  border-radius: 10px;
+  border: 1px solid rgba(59, 130, 246, 0.35);
+  background: rgba(30, 41, 59, 0.55);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.cd-debug-cta-title {
+  font-size: 12.5px;
+  font-weight: 700;
+  color: #f8fafc;
+}
+
+.cd-debug-cta-desc {
+  margin: 0;
+  font-size: 11.5px;
+  line-height: 1.45;
+  color: #cbd5e1;
+}
+
+.cd-debug-cta-btns {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.cd-debug-cta-btns .cd-run-primary {
+  flex: 1 1 130px;
+  min-height: 36px;
+  font-size: 12.5px;
+}

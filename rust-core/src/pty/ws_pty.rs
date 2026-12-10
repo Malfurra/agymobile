@@ -99,9 +99,11 @@ async fn get_session_output(
     let session = manager.get_session(&session_id).await?;
     let max_bytes = query.max_bytes.unwrap_or(DEFAULT_OUTPUT_TAIL_BYTES);
     let output = session.recent_output(max_bytes, query.strip_ansi);
+    let info = session.info();
     Ok(Json(json!({
         "session_id": session_id,
-        "alive": session.is_alive(),
+        "alive": info.alive,
+        "exit_code": info.exit_code,
         "output": output
     })))
 }

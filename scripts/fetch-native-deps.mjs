@@ -1,10 +1,12 @@
 #!/usr/bin/env node
 /**
- * Fetches Android-compatible native binaries (Termux ARM64/x86_64 runtime tools
- * + official Google Antigravity CLI `agy`), patches versioned ELF SONAMEs for
- * Android W^X jniLibs compliance, and installs them into:
+ * Fetches Android-compatible native binaries (Termux ARM64/x86_64 developer
+ * runtimes: Git+HTTPS, Bash, Node.js, Python 3, Go, Ripgrep + official Google
+ * Antigravity CLI `agy`), patches versioned ELF SONAMEs for Android W^X jniLibs
+ * compliance, verifies full DT_NEEDED closure, and packages stdlib archives into:
  *   - android/app/src/main/jniLibs/arm64-v8a/
  *   - android/app/src/bluestacks/jniLibs/x86_64/
+ *   - android/app/src/main/assets/runtimes/ (python-stdlib.zip, py-dynload.json, go-stdlib.zip, npm.zip)
  *
  * Usage:
  *   node scripts/fetch-native-deps.mjs [--abi arm64-v8a|x86_64|all]
@@ -15,14 +17,18 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import zlib from 'node:zlib';
-import { mapVersionedSoname, patchElfFile } from './patch-elf-sonames.mjs';
+import { mapVersionedSoname, patchElfFile, readElfNeeded } from './patch-elf-sonames.mjs';
 
 const TERMUX_BASE = 'https://packages-cf.termux.dev/apt/termux-main/';
+const RUNTIMES_ASSET_DIR = 'android/app/src/main/assets/runtimes';
+
 const TERMUX_PACKAGES = [
   'nodejs-lts',
   'bash',
   'git',
   'ripgrep',
+  'python',
+  'golang',
   'libc++',
   'openssl',
   'c-ares',
@@ -30,21 +36,54 @@ const TERMUX_PACKAGES = [
   'libsqlite',
   'zlib',
   'libandroid-support',
+  'libandroid-posix-semaphore',
   'libiconv',
   'readline',
   'ncurses',
+  'ncurses-ui-libs',
   'pcre2',
+  'libcurl',
+  'libnghttp2',
+  'libnghttp3',
+  'libngtcp2',
+  'libssh2',
+  'libexpat',
+  'libffi',
+  'libbz2',
+  'liblzma',
+  'zstd',
+  'libcrypt',
+  'gdbm',
 ];
+
+const ANDROID_SYSTEM_LIBS = new Set([
+  'libc.so',
+  'libm.so',
+  'libdl.so',
+  'liblog.so',
+  'libandroid.so',
+  'libz.so',
+  'libstdc++.so',
+  'libGLESv2.so',
+  'libEGL.so',
+  'libjnigraphics.so',
+  'libOpenSLES.so',
+  'libmediandk.so',
+  'libvulkan.so',
+  'ld-android.so',
+]);
 
 const ABI_SPECS = {
   'arm64-v8a': {
     termuxArch: 'aarch64',
+    goToolArch: 'android_arm64',
     jniDir: 'android/app/src/main/jniLibs/arm64-v8a',
     agyManifest:
       'https://antigravity-cli-auto-updater-974169037036.us-central1.run.app/manifests/android_arm64.json',
   },
   x86_64: {
     termuxArch: 'x86_64',
+    goToolArch: 'android_amd64',
     jniDir: 'android/app/src/bluestacks/jniLibs/x86_64',
     agyManifest:
       'https://antigravity-cli-auto-updater-974169037036.us-central1.run.app/manifests/linux_amd64_musl.json',
@@ -94,14 +133,38 @@ function extractDeb(debFile, rootDir, workDir) {
   run(tarTool, ['-xf', path.join(workDir, dataTar), '-C', rootDir]);
 }
 
-function findLib(libDir, exactOrRegex) {
-  if (typeof exactOrRegex === 'string') {
-    const p = path.join(libDir, exactOrRegex);
-    return fs.existsSync(p) ? p : null;
+function createZipFromDir(sourceDir, outZipPath) {
+  fs.mkdirSync(path.dirname(outZipPath), { recursive: true });
+  if (fs.existsSync(outZipPath)) fs.unlinkSync(outZipPath);
+  if (process.platform === 'win32') {
+    run('powershell.exe', [
+      '-NoProfile',
+      '-Command',
+      `Compress-Archive -Path '${sourceDir.replace(/'/g, "''")}\\*' -DestinationPath '${outZipPath.replace(/'/g, "''")}' -Force`,
+    ]);
+  } else {
+    run('zip', ['-rq', '-9', path.resolve(outZipPath), '.'], { cwd: sourceDir });
   }
-  const entries = fs.readdirSync(libDir).filter((name) => exactOrRegex.test(name));
-  entries.sort();
-  return entries.length > 0 ? path.join(libDir, entries[0]) : null;
+}
+
+function copyFilteredTree(srcDir, dstDir, filterFn) {
+  fs.mkdirSync(dstDir, { recursive: true });
+  for (const entry of fs.readdirSync(srcDir, { withFileTypes: true })) {
+    const srcPath = path.join(srcDir, entry.name);
+    const dstPath = path.join(dstDir, entry.name);
+    if (!filterFn(entry.name, srcPath, entry.isDirectory())) continue;
+    if (entry.isDirectory()) {
+      copyFilteredTree(srcPath, dstPath, filterFn);
+    } else if (entry.isFile()) {
+      fs.copyFileSync(srcPath, dstPath);
+    } else if (entry.isSymbolicLink()) {
+      try {
+        const real = fs.realpathSync(srcPath);
+        const st = fs.statSync(real);
+        if (st.isFile()) fs.copyFileSync(real, dstPath);
+      } catch (_) {}
+    }
+  }
 }
 
 function sha512File(filePath) {
@@ -132,6 +195,28 @@ function findBinaryRecursive(dir, predicate) {
   return null;
 }
 
+function isElf64File(filePath) {
+  try {
+    const fd = fs.openSync(filePath, 'r');
+    try {
+      const hdr = Buffer.alloc(6);
+      if (fs.readSync(fd, hdr, 0, 6, 0) < 6) return false;
+      return (
+        hdr[0] === 0x7f &&
+        hdr[1] === 0x45 &&
+        hdr[2] === 0x4c &&
+        hdr[3] === 0x46 &&
+        hdr[4] === 2 &&
+        hdr[5] === 1
+      );
+    } finally {
+      fs.closeSync(fd);
+    }
+  } catch (_) {
+    return false;
+  }
+}
+
 function fetchAgyBinary(abi, spec, tmpRoot) {
   console.log(`\n[${abi}] Fetching official Antigravity CLI (agy) manifest...`);
   const manifest = fetchJson(spec.agyManifest);
@@ -157,15 +242,7 @@ function fetchAgyBinary(abi, spec, tmpRoot) {
 
   const binPath = findBinaryRecursive(extractDir, (_name, full) => {
     const st = fs.statSync(full);
-    if (st.size < 10 * 1024 * 1024) return false;
-    const fd = fs.openSync(full, 'r');
-    try {
-      const hdr = Buffer.alloc(4);
-      fs.readSync(fd, hdr, 0, 4, 0);
-      return hdr[0] === 0x7f && hdr[1] === 0x45 && hdr[2] === 0x4c && hdr[3] === 0x46;
-    } finally {
-      fs.closeSync(fd);
-    }
+    return st.size >= 10 * 1024 * 1024 && isElf64File(full);
   });
   if (!binPath) {
     throw new Error(`Could not locate extracted agy executable inside ${extractDir}`);
@@ -180,7 +257,156 @@ function fetchAgyBinary(abi, spec, tmpRoot) {
   );
 }
 
-function fetchTermuxBinaries(abi, spec, tmpRoot) {
+function buildLibraryIndex(libDir) {
+  const index = new Map();
+  if (!fs.existsSync(libDir)) return index;
+  for (const name of fs.readdirSync(libDir)) {
+    const full = path.join(libDir, name);
+    let real;
+    try {
+      real = fs.realpathSync(full);
+    } catch (_) {
+      continue;
+    }
+    let st;
+    try {
+      st = fs.statSync(real);
+    } catch (_) {
+      continue;
+    }
+    if (!st.isFile() || !isElf64File(real)) continue;
+    index.set(name, real);
+    const mapped = mapVersionedSoname(name);
+    if (mapped && !index.has(mapped)) {
+      index.set(mapped, real);
+    }
+  }
+  return index;
+}
+
+function packagePythonStdlib(pythonLibDir, pyVersionName, tmpRoot) {
+  const outZip = path.join(RUNTIMES_ASSET_DIR, 'python-stdlib.zip');
+  if (fs.existsSync(outZip)) {
+    return;
+  }
+  const stageDir = path.join(tmpRoot, 'py-stdlib-stage');
+  const skipDirs = new Set([
+    'test',
+    'tests',
+    'idlelib',
+    'tkinter',
+    'turtledemo',
+    'ensurepip',
+    '__pycache__',
+    'lib-dynload',
+    'site-packages',
+    'venv',
+  ]);
+  copyFilteredTree(pythonLibDir, stageDir, (name, _full, isDir) => {
+    if (isDir) {
+      if (skipDirs.has(name) || name.startsWith('config-')) return false;
+      return true;
+    }
+    if (name.endsWith('.pyc') || name.endsWith('.pyo') || name.endsWith('.a') || name.endsWith('.whl')) {
+      return false;
+    }
+    return true;
+  });
+  createZipFromDir(stageDir, outZip);
+  console.log(
+    `[shared] Packaged ${pyVersionName} stdlib -> ${outZip} (${(fs.statSync(outZip).size / 1048576).toFixed(2)} MB)`
+  );
+}
+
+function packageGoStdlib(goRootDir, tmpRoot) {
+  const outZip = path.join(RUNTIMES_ASSET_DIR, 'go-stdlib.zip');
+  if (fs.existsSync(outZip)) {
+    return;
+  }
+  const stageDir = path.join(tmpRoot, 'go-stdlib-stage');
+  fs.mkdirSync(stageDir, { recursive: true });
+
+  const versionFile = path.join(goRootDir, 'VERSION');
+  if (fs.existsSync(versionFile)) {
+    fs.copyFileSync(versionFile, path.join(stageDir, 'VERSION'));
+  }
+  fs.writeFileSync(
+    path.join(stageDir, 'go.env'),
+    'CGO_ENABLED=0\nGOTOOLCHAIN=local\n',
+    'utf8'
+  );
+
+  const srcDir = path.join(goRootDir, 'src');
+  if (!fs.existsSync(srcDir)) {
+    throw new Error(`Missing Go src directory in ${goRootDir}`);
+  }
+  copyFilteredTree(srcDir, path.join(stageDir, 'src'), (name, _full, isDir) => {
+    if (isDir) {
+      return name !== 'testdata' && name !== '.git';
+    }
+    if (name.endsWith('_test.go') || name === 'README.md' || name.endsWith('.syso')) {
+      return false;
+    }
+    return true;
+  });
+
+  const pkgInclude = path.join(goRootDir, 'pkg/include');
+  if (fs.existsSync(pkgInclude)) {
+    copyFilteredTree(pkgInclude, path.join(stageDir, 'pkg/include'), () => true);
+  }
+
+  createZipFromDir(stageDir, outZip);
+  console.log(
+    `[shared] Packaged Go stdlib -> ${outZip} (${(fs.statSync(outZip).size / 1048576).toFixed(2)} MB)`
+  );
+}
+
+function packageNpmCli(tmpRoot) {
+  const outZip = path.join(RUNTIMES_ASSET_DIR, 'npm.zip');
+  if (fs.existsSync(outZip)) {
+    return;
+  }
+  const npmCmd = process.platform === 'win32' ? 'npm.cmd' : 'npm';
+  const packDir = path.join(tmpRoot, 'npm-pack');
+  fs.mkdirSync(packDir, { recursive: true });
+  let tgzName;
+  try {
+    const stdout = cp.execFileSync(npmCmd, ['pack', 'npm@10', '--silent'], {
+      cwd: packDir,
+      encoding: 'utf8',
+    });
+    tgzName = stdout.trim().split(/\r?\n/).pop();
+  } catch (err) {
+    console.warn(`[warn] Could not pack npm@10 (${err.message}); skipping npm.zip`);
+    return;
+  }
+  if (!tgzName) return;
+
+  const extractDir = path.join(tmpRoot, 'npm-extract');
+  fs.mkdirSync(extractDir, { recursive: true });
+  const tarTool = process.platform === 'win32' ? 'tar.exe' : 'tar';
+  run(tarTool, ['-xzf', path.join(packDir, tgzName), '-C', extractDir]);
+
+  const pkgDir = path.join(extractDir, 'package');
+  if (!fs.existsSync(path.join(pkgDir, 'bin/npm-cli.js'))) {
+    throw new Error(`Extracted npm tarball missing bin/npm-cli.js in ${pkgDir}`);
+  }
+
+  const stageDir = path.join(tmpRoot, 'npm-stage');
+  const skipDirs = new Set(['docs', 'man', 'tap-snapshots', '.github']);
+  copyFilteredTree(pkgDir, stageDir, (name, _full, isDir) => {
+    if (isDir) return !skipDirs.has(name);
+    if (name.endsWith('.md') || name.endsWith('.map') || name.endsWith('.d.ts')) return false;
+    return true;
+  });
+
+  createZipFromDir(stageDir, outZip);
+  console.log(
+    `[shared] Packaged npm CLI -> ${outZip} (${(fs.statSync(outZip).size / 1048576).toFixed(2)} MB)`
+  );
+}
+
+function fetchTermuxBinaries(abi, spec, tmpRoot, pyDynloadManifest) {
   console.log(`\n[${abi}] Fetching Termux ${spec.termuxArch} Packages index...`);
   const stage = path.join(tmpRoot, `termux-${abi}`);
   const debsDir = path.join(stage, 'debs');
@@ -222,46 +448,76 @@ function fetchTermuxBinaries(abi, spec, tmpRoot) {
   const usr = path.join(rootDir, 'data/data/com.termux/files/usr');
   const binDir = path.join(usr, 'bin');
   const libDir = path.join(usr, 'lib');
+  const libexecDir = path.join(usr, 'libexec');
   fs.mkdirSync(spec.jniDir, { recursive: true });
 
-  const entries = [
+  const pyDirName = fs
+    .readdirSync(libDir)
+    .find((n) => /^python3\.\d+$/.test(n) && fs.statSync(path.join(libDir, n)).isDirectory());
+  if (!pyDirName) {
+    throw new Error(`[${abi}] Could not locate python3.X directory inside ${libDir}`);
+  }
+  const pyVerDigits = pyDirName.replace('python', '').replace('.', '');
+  pyDynloadManifest.zip_name = `python${pyVerDigits}.zip`;
+
+  const pyLibDir = path.join(libDir, pyDirName);
+  const pyDynloadDir = path.join(pyLibDir, 'lib-dynload');
+  packagePythonStdlib(pyLibDir, pyDirName, tmpRoot);
+
+  const goRootDir = path.join(libDir, 'go');
+  const goToolParent = path.join(goRootDir, 'pkg/tool');
+  let goToolDir = path.join(goToolParent, spec.goToolArch);
+  if (!fs.existsSync(goToolDir) && fs.existsSync(goToolParent)) {
+    const first = fs.readdirSync(goToolParent).find((n) => n.startsWith('android_'));
+    if (first) goToolDir = path.join(goToolParent, first);
+  }
+  packageGoStdlib(goRootDir, tmpRoot);
+
+  const rootBinaries = [
     { src: path.join(binDir, 'node'), dst: 'libnode.so' },
     { src: path.join(binDir, 'bash'), dst: 'libbash.so' },
     { src: path.join(binDir, 'git'), dst: 'libgit.so' },
+    { src: path.join(libexecDir, 'git-core/git-remote-http'), dst: 'libgitremotehttp.so' },
     { src: path.join(binDir, 'rg'), dst: 'librg.so' },
-    { src: findLib(libDir, 'libc++_shared.so'), dst: 'libc++_shared.so' },
-    { src: findLib(libDir, 'libcares.so'), dst: 'libcares.so' },
-    { src: findLib(libDir, 'libsqlite3.so'), dst: 'libsqlite3.so' },
-    { src: findLib(libDir, 'libandroid-support.so'), dst: 'libandroid-support.so' },
-    { src: findLib(libDir, 'libiconv.so'), dst: 'libiconv.so' },
-    { src: findLib(libDir, 'libpcre2-8.so'), dst: 'libpcre2-8.so' },
+    { src: path.join(binDir, pyDirName), dst: 'libpython3.so' },
+    { src: path.join(goRootDir, 'bin/go'), dst: 'libgo.so' },
+    { src: path.join(goRootDir, 'bin/gofmt'), dst: 'libgofmt.so' },
+    { src: path.join(goToolDir, 'compile'), dst: 'libgo_compile.so' },
+    { src: path.join(goToolDir, 'link'), dst: 'libgo_link.so' },
+    { src: path.join(goToolDir, 'asm'), dst: 'libgo_asm.so' },
+    { src: path.join(goToolDir, 'vet'), dst: 'libgo_vet.so' },
   ];
 
-  const versionedPatterns = [
-    /^libcrypto\.so\.\d+$/,
-    /^libssl\.so\.\d+$/,
-    /^libz\.so\.\d+$/,
-    /^libicui18n\.so\.\d+$/,
-    /^libicuuc\.so\.\d+$/,
-    /^libicudata\.so\.\d+$/,
-    /^libreadline\.so\.\d+$/,
-    /^libncursesw\.so\.\d+$/,
-  ];
-
-  for (const pat of versionedPatterns) {
-    const found = findLib(libDir, pat);
-    if (!found) {
-      throw new Error(`[${abi}] Missing required shared library matching ${pat} in ${libDir}`);
+  // Add Python C-extension modules (lib-dynload/*.so) as libpydyn_<stem>.so
+  const abiDynMap = {};
+  const usedDynNames = new Set();
+  if (fs.existsSync(pyDynloadDir)) {
+    const dynFiles = fs
+      .readdirSync(pyDynloadDir)
+      .filter((n) => n.endsWith('.so'))
+      .sort();
+    for (const origName of dynFiles) {
+      const stem = origName
+        .replace(/\.cpython-[^.]+\.so$/, '')
+        .replace(/\.abi\d+\.so$/, '')
+        .replace(/\.so$/, '')
+        .replace(/[^A-Za-z0-9_]/g, '_');
+      let dst = `libpydyn_${stem}.so`;
+      let suffix = 2;
+      while (usedDynNames.has(dst)) {
+        dst = `libpydyn_${stem}_${suffix++}.so`;
+      }
+      usedDynNames.add(dst);
+      abiDynMap[dst] = origName;
+      rootBinaries.push({ src: path.join(pyDynloadDir, origName), dst });
     }
-    const baseName = path.basename(found);
-    const mapped = mapVersionedSoname(baseName);
-    if (!mapped) {
-      throw new Error(`[${abi}] Could not map versioned SONAME: ${baseName}`);
-    }
-    entries.push({ src: found, dst: mapped });
   }
+  pyDynloadManifest.abis[abi] = abiDynMap;
 
-  for (const { src, dst } of entries) {
+  const installed = new Map();
+  const scanQueue = [];
+
+  for (const { src, dst } of rootBinaries) {
     if (!src || !fs.existsSync(src)) {
       throw new Error(`[${abi}] Missing expected binary for ${dst}: ${src}`);
     }
@@ -269,19 +525,91 @@ function fetchTermuxBinaries(abi, spec, tmpRoot) {
     const dstPath = path.join(spec.jniDir, dst);
     const n = patchElfFile(realSrc, dstPath);
     fs.chmodSync(dstPath, 0o755);
-    console.log(`[${abi}] Installed ${dstPath} (patched ${n} .dynstr entries)`);
+    installed.set(dst, dstPath);
+    scanQueue.push(dstPath);
+    if (!dst.startsWith('libpydyn_')) {
+      console.log(`[${abi}] Installed ${dst} (patched ${n} .dynstr entries)`);
+    }
   }
+  console.log(`[${abi}] Installed ${Object.keys(abiDynMap).length} Python C extensions (libpydyn_*.so)`);
+
+  // Transitive BFS resolution of every DT_NEEDED shared library
+  const libIndex = buildLibraryIndex(libDir);
+  let resolvedLibs = 0;
+  while (scanQueue.length > 0) {
+    const elfPath = scanQueue.shift();
+    const neededList = readElfNeeded(elfPath);
+    for (const needed of neededList) {
+      if (ANDROID_SYSTEM_LIBS.has(needed)) continue;
+      if (installed.has(needed)) continue;
+
+      const srcLib = libIndex.get(needed);
+      if (!srcLib) {
+        throw new Error(
+          `[${abi}] Unresolved shared library "${needed}" required by ${path.basename(elfPath)}`
+        );
+      }
+      const dstPath = path.join(spec.jniDir, needed);
+      const n = patchElfFile(srcLib, dstPath);
+      fs.chmodSync(dstPath, 0o755);
+      installed.set(needed, dstPath);
+      scanQueue.push(dstPath);
+      resolvedLibs++;
+      console.log(`[${abi}] Resolved shared lib ${needed} (patched ${n} .dynstr entries)`);
+    }
+  }
+
+  // Final verification pass: ensure every installed ELF has 100% satisfied DT_NEEDED
+  for (const [name, filePath] of installed.entries()) {
+    for (const needed of readElfNeeded(filePath)) {
+      if (ANDROID_SYSTEM_LIBS.has(needed)) continue;
+      if (!installed.has(needed)) {
+        throw new Error(`[${abi}] Verification failed: ${name} still misses ${needed}`);
+      }
+    }
+  }
+  console.log(
+    `[${abi}] ELF dependency verification passed (${installed.size} binaries/libs, ${resolvedLibs} shared libs auto-resolved).`
+  );
 }
 
 const abis = parseArgs(process.argv.slice(2));
 const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'codedroid-native-'));
 try {
+  fs.mkdirSync(RUNTIMES_ASSET_DIR, { recursive: true });
+  // Clean previous runtimes archives so each build produces fresh stdlib zips
+  for (const fname of ['python-stdlib.zip', 'go-stdlib.zip', 'npm.zip']) {
+    const p = path.join(RUNTIMES_ASSET_DIR, fname);
+    if (fs.existsSync(p)) fs.unlinkSync(p);
+  }
+
+  const pyDynloadManifestPath = path.join(RUNTIMES_ASSET_DIR, 'py-dynload.json');
+  const pyDynloadManifest = { zip_name: 'python314.zip', abis: {} };
+  if (fs.existsSync(pyDynloadManifestPath)) {
+    try {
+      const prev = JSON.parse(fs.readFileSync(pyDynloadManifestPath, 'utf8'));
+      if (prev && typeof prev.abis === 'object') {
+        Object.assign(pyDynloadManifest.abis, prev.abis);
+      }
+    } catch (_) {}
+  }
+
   for (const abi of abis) {
     const spec = ABI_SPECS[abi];
-    fetchTermuxBinaries(abi, spec, tmpRoot);
+    fetchTermuxBinaries(abi, spec, tmpRoot, pyDynloadManifest);
     fetchAgyBinary(abi, spec, tmpRoot);
   }
-  console.log('\nAll native dependencies fetched and patched successfully!');
+
+  fs.writeFileSync(
+    pyDynloadManifestPath,
+    JSON.stringify(pyDynloadManifest, null, 2) + '\n',
+    'utf8'
+  );
+  console.log(`[shared] Wrote ${pyDynloadManifestPath}`);
+
+  packageNpmCli(tmpRoot);
+
+  console.log('\nAll native dependencies & developer runtimes fetched, patched, and verified!');
 } finally {
   fs.rmSync(tmpRoot, { recursive: true, force: true });
 }
