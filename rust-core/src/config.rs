@@ -744,11 +744,14 @@ impl EngineConfig {
     }
 
     fn apply_process_env(&self) {
-        std::env::set_var("PREFIX", &self.prefix_dir);
-        std::env::set_var("HOME", &self.home_dir);
-        std::env::set_var("XDG_CONFIG_HOME", &self.xdg_config_home);
-        std::env::set_var("TMPDIR", &self.tmp_dir);
-        std::env::set_var("PATH", self.composed_path());
+        #[cfg(not(test))]
+        {
+            std::env::set_var("PREFIX", &self.prefix_dir);
+            std::env::set_var("HOME", &self.home_dir);
+            std::env::set_var("XDG_CONFIG_HOME", &self.xdg_config_home);
+            std::env::set_var("TMPDIR", &self.tmp_dir);
+            std::env::set_var("PATH", self.composed_path());
+        }
     }
 
     fn render_agy_wrapper_script(&self, mode: &AgyRuntimeMode) -> String {
