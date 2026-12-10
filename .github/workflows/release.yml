@@ -1,0 +1,240 @@
+name: Build & Release SukiCode Android APKs
+
+on:
+  push:
+    branches:
+      - main
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: "Release tag name (e.g. v1.0.0). Leave blank to auto-generate."
+        required: false
+        default: ""
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build-and-release:
+    name: Build ARM64 & x86_64 APKs + Publish Release
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Free runner disk space for native Android builds
+        run: |
+          sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/share/boost /usr/local/.ghcup || true
+          find /usr/local/lib/android/sdk/ndk -mindepth 1 -maxdepth 1 ! -name '26.3.11579264' -exec sudo rm -rf {} + 2>/dev/null || true
+          df -h
+
+      - name: Install system tools (brotli, dpkg-deb, curl)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends brotli dpkg curl ca-certificates
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Set up Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Install Android SDK 34, Build-Tools 34.0.0 & NDK 26.3.11579264
+        run: |
+          set -euo pipefail
+          SDKMANAGER="${ANDROID_HOME}/cmdline-tools/latest/bin/sdkmanager"
+          yes | "${SDKMANAGER}" --licenses >/dev/null || true
+          "${SDKMANAGER}" "platforms;android-34" "build-tools;34.0.0" "ndk;26.3.11579264"
+
+      - name: Set up Rust toolchain & Android targets
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android,x86_64-linux-android
+
+      - name: Cache Cargo registry & build artifacts
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/bin/
+            ~/.cargo/registry/index/
+            ~/.cargo/registry/cache/
+            ~/.cargo/git/db/
+          key: ${{ runner.os }}-cargo-${{ hashFiles('**/Cargo.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-cargo-
+
+      - name: Cache Gradle dependencies
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: ${{ runner.os }}-gradle-${{ hashFiles('android/**/*.gradle*', 'android/gradle/wrapper/gradle-wrapper.properties') }}
+          restore-keys: |
+            ${{ runner.os }}-gradle-
+
+      - name: Run Rust core unit tests
+        run: cargo test --workspace
+
+      - name: Cross-compile Rust core (libvscore.so & libxdgopen.so) for ARM64 & x86_64
+        run: |
+          set -euo pipefail
+          NDK_BIN="${ANDROID_HOME}/ndk/26.3.11579264/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          export CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER="${NDK_BIN}/aarch64-linux-android26-clang"
+          export CC_aarch64_linux_android="${NDK_BIN}/aarch64-linux-android26-clang"
+          export AR_aarch64_linux_android="${NDK_BIN}/llvm-ar"
+
+          export CARGO_TARGET_X86_64_LINUX_ANDROID_LINKER="${NDK_BIN}/x86_64-linux-android26-clang"
+          export CC_x86_64_linux_android="${NDK_BIN}/x86_64-linux-android26-clang"
+          export AR_x86_64_linux_android="${NDK_BIN}/llvm-ar"
+
+          cargo build --release --target aarch64-linux-android -p vscore --lib --bin xdgopen
+          mkdir -p android/app/src/main/jniLibs/arm64-v8a
+          cp target/aarch64-linux-android/release/libvscore.so android/app/src/main/jniLibs/arm64-v8a/libvscore.so
+          cp target/aarch64-linux-android/release/xdgopen android/app/src/main/jniLibs/arm64-v8a/libxdgopen.so
+
+          cargo build --release --target x86_64-linux-android -p vscore --lib --bin xdgopen
+          mkdir -p android/app/src/bluestacks/jniLibs/x86_64
+          cp target/x86_64-linux-android/release/libvscore.so android/app/src/bluestacks/jniLibs/x86_64/libvscore.so
+          cp target/x86_64-linux-android/release/xdgopen android/app/src/bluestacks/jniLibs/x86_64/libxdgopen.so
+
+          # Free Rust target dir before Gradle packages large native APKs
+          rm -rf target
+
+      - name: Fetch native Android dependencies (Termux runtime + official Antigravity CLI)
+        run: node scripts/fetch-native-deps.mjs --abi all
+
+      - name: Bundle & Brotli-compress VS Code OSS Web Workbench + Agent Prompt Board
+        run: bash scripts/fetch-vscode-web.sh
+
+      - name: Prepare APK signing keystore
+        env:
+          KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_B64 }}
+          KEYSTORE_PASS: ${{ secrets.ANDROID_KEYSTORE_PASS }}
+          KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          KEY_PASS: ${{ secrets.ANDROID_KEY_PASS }}
+        run: |
+          set -euo pipefail
+          mkdir -p release-keys
+          if [[ -n "${KEYSTORE_B64:-}" ]]; then
+            echo "$KEYSTORE_B64" | base64 --decode > release-keys/release.keystore
+            echo "KEYSTORE_PASS=${KEYSTORE_PASS}" >> "$GITHUB_ENV"
+            echo "KEY_ALIAS=${KEY_ALIAS}" >> "$GITHUB_ENV"
+            echo "KEY_PASS=${KEY_PASS}" >> "$GITHUB_ENV"
+          else
+            keytool -genkeypair -v \
+              -keystore release-keys/release.keystore \
+              -alias sukicode \
+              -keyalg RSA -keysize 2048 -validity 10000 \
+              -storepass sukicode-release -keypass sukicode-release \
+              -dname "CN=SukiCode, OU=Mobile, O=CodeDroid, L=Jakarta, C=ID"
+            echo "KEYSTORE_PASS=sukicode-release" >> "$GITHUB_ENV"
+            echo "KEY_ALIAS=sukicode" >> "$GITHUB_ENV"
+            echo "KEY_PASS=sukicode-release" >> "$GITHUB_ENV"
+          fi
+
+      - name: Build & sign ARM64 Release APK (Android phones)
+        run: |
+          set -euo pipefail
+          chmod +x android/gradlew
+          mkdir -p dist
+          (cd android && ./gradlew assembleArm64Release --no-daemon)
+
+          BT="${ANDROID_HOME}/build-tools/34.0.0"
+          RAW="android/app/build/outputs/apk/arm64/release/app-arm64-release-unsigned.apk"
+          [[ -f "$RAW" ]] || RAW="android/app/build/outputs/apk/arm64/release/app-arm64-release.apk"
+
+          "${BT}/zipalign" -f -p 4 "$RAW" dist/SukiCode-arm64-aligned.apk
+          "${BT}/apksigner" sign \
+            --ks release-keys/release.keystore \
+            --ks-key-alias "${KEY_ALIAS}" \
+            --ks-pass "pass:${KEYSTORE_PASS}" \
+            --key-pass "pass:${KEY_PASS}" \
+            --out dist/SukiCode-arm64.apk \
+            dist/SukiCode-arm64-aligned.apk
+          "${BT}/apksigner" verify dist/SukiCode-arm64.apk
+          rm -rf dist/SukiCode-arm64-aligned.apk dist/*.idsig android/app/build/intermediates android/app/build/outputs
+
+      - name: Build & sign x86_64 Release APK (BlueStacks / Emulators)
+        run: |
+          set -euo pipefail
+          (cd android && ./gradlew assembleBluestacksRelease --no-daemon)
+
+          BT="${ANDROID_HOME}/build-tools/34.0.0"
+          RAW="android/app/build/outputs/apk/bluestacks/release/app-bluestacks-release-unsigned.apk"
+          [[ -f "$RAW" ]] || RAW="android/app/build/outputs/apk/bluestacks/release/app-bluestacks-release.apk"
+
+          "${BT}/zipalign" -f -p 4 "$RAW" dist/SukiCode-x86_64-aligned.apk
+          "${BT}/apksigner" sign \
+            --ks release-keys/release.keystore \
+            --ks-key-alias "${KEY_ALIAS}" \
+            --ks-pass "pass:${KEYSTORE_PASS}" \
+            --key-pass "pass:${KEY_PASS}" \
+            --out dist/SukiCode-x86_64-bluestacks.apk \
+            dist/SukiCode-x86_64-aligned.apk
+          "${BT}/apksigner" verify dist/SukiCode-x86_64-bluestacks.apk
+          rm -rf dist/SukiCode-x86_64-aligned.apk dist/*.idsig android/app/build/intermediates android/app/build/outputs
+
+      - name: Generate SHA-256 checksums & resolve release tag
+        id: meta
+        run: |
+          set -euo pipefail
+          (cd dist && sha256sum SukiCode-arm64.apk SukiCode-x86_64-bluestacks.apk > SHA256SUMS.txt)
+          cat dist/SHA256SUMS.txt
+
+          if [[ "${GITHUB_REF_TYPE}" == "tag" ]]; then
+            TAG="${GITHUB_REF_NAME}"
+          elif [[ -n "${{ github.event.inputs.release_tag }}" ]]; then
+            TAG="${{ github.event.inputs.release_tag }}"
+          else
+            SHORT_SHA="${GITHUB_SHA::7}"
+            TAG="v0.1.${GITHUB_RUN_NUMBER}-${SHORT_SHA}"
+          fi
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+
+      - name: Upload APK build artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: sukicode-apks-${{ steps.meta.outputs.tag }}
+          path: |
+            dist/SukiCode-arm64.apk
+            dist/SukiCode-x86_64-bluestacks.apk
+            dist/SHA256SUMS.txt
+          retention-days: 14
+
+      - name: Publish GitHub Release with downloadable APKs
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.meta.outputs.tag }}
+          name: "SukiCode ${{ steps.meta.outputs.tag }} (1:1 VS Code OSS + Native Antigravity CLI)"
+          generate_release_notes: true
+          make_latest: true
+          body: |
+            ## SukiCode / CodeDroid — 1:1 VS Code OSS + Native Antigravity CLI (`agy`) for Android
+
+            ### Download & Install (Langsung Pasang)
+            - **`SukiCode-arm64.apk`** — Untuk **HP Android ARM64** (Pixel, Samsung, Xiaomi, OnePlus, dll., Android 8.0+ / API 26+).
+            - **`SukiCode-x86_64-bluestacks.apk`** — Untuk **Emulator x86_64** (BlueStacks 5, Android Studio x86_64 AVD).
+
+            ### Fitur Utama
+            - **1:1 Visual Studio Code OSS Web Workbench** di atas Android System WebView + Rust Core (`libvscore.so`), lengkap dengan Open VSX `.vsix`, Rust PTY Terminal, dan Mobile Accessory Keybar.
+            - **Native Antigravity CLI (`agy`) On-Device** — login langsung pakai akun Google langganan via Chrome Custom Tabs (tanpa PC companion bridge, tanpa API key manual).
+            - **Agent Prompt Board 1:1 Antigravity IDE** — dukungan `@` file mention, `+ Attach File` universal (`*/*`), pemilih model & level berpikir dinamis (`Low`/`Medium`/`High`/`Extra High`), eksekusi tool otomatis (`--dangerously-skip-permissions`), dan review/revert diff file langsung di editor.
+            - **View Usage (`Models & Quota`)** — pantau sisa kuota mingguan & 5-jam per grup model langsung dari ikon Usage di header atau perintah `/usage`.
+          files: |
+            dist/SukiCode-arm64.apk
+            dist/SukiCode-x86_64-bluestacks.apk
+            dist/SHA256SUMS.txt

@@ -1,0 +1,33 @@
+# Rust build outputs
+/target/
+**/*.rs.bk
+
+# Android / Gradle build outputs & local config
+/android/.gradle/
+/android/.kotlin/
+/android/build/
+/android/app/build/
+/android/local.properties
+/android/.idea/
+*.iml
+
+# Signed / unsigned APK & AAB artifacts (distributed via GitHub Releases)
+*.apk
+*.apk.idsig
+*.aab
+*.keystore
+*.jks
+
+# Large native prebuilt binaries (>100 MB GitHub limit & Rust build outputs)
+# Rebuild libvscore.so & libxdgopen.so via `cargo build --release --target ...`
+# Fetch libagy.so, libnode.so, librg.so, libgit.so, libbash.so via `scripts/`
+android/app/src/*/jniLibs/**/*.so
+
+# Generated upstream VS Code Web Workbench assets (rebuilt via scripts/fetch-vscode-web.sh)
+android/app/src/main/assets/vscode-web/
+
+# Local environment & OS files
+.env
+.env.*
+.DS_Store
+Thumbs.db

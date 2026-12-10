@@ -1,0 +1,34 @@
+{
+  "nameShort": "CodeDroid",
+  "nameLong": "CodeDroid — VS Code OSS for Android",
+  "applicationName": "codedroid",
+  "dataFolderName": ".codedroid",
+  "version": "1.95.0",
+  "quality": "stable",
+  "extensionsGallery": {
+    "serviceUrl": "https://open-vsx.org/vscode/gallery",
+    "itemUrl": "https://open-vsx.org/vscode/item",
+    "resourceUrlTemplate": "https://open-vsx.org/vscode/unpkg/{publisher}/{name}/{version}/{path}",
+    "controlUrl": "",
+    "recommendationsUrl": ""
+  },
+  "linkProtectionTrustedDomains": [
+    "https://open-vsx.org",
+    "https://github.com"
+  ],
+  "enableTelemetry": false,
+  "configurationDefaults": {
+    "terminal.integrated.defaultProfile.linux": "bash",
+    "terminal.integrated.profiles.linux": {
+      "bash": {
+        "path": "bash",
+        "args": ["-l"]
+      }
+    },
+    "terminal.integrated.gpuAcceleration": "off",
+    "editor.minimap.enabled": false,
+    "workbench.startupEditor": "none",
+    "window.menuBarVisibility": "compact",
+    "security.workspace.trust.enabled": false
+  }
+}

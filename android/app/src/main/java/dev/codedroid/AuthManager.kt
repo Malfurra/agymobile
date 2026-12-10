@@ -1,0 +1,178 @@
+package dev.codedroid
+
+import android.app.Activity
+import android.content.ActivityNotFoundException
+import android.content.Context
+import android.content.Intent
+import android.content.SharedPreferences
+import android.graphics.Color
+import android.net.Uri
+import android.util.Log
+import androidx.browser.customtabs.CustomTabColorSchemeParams
+import androidx.browser.customtabs.CustomTabsIntent
+import androidx.security.crypto.EncryptedSharedPreferences
+import androidx.security.crypto.MasterKey
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import java.io.IOException
+import java.security.GeneralSecurityException
+
+/**
+ * Manages subscription OAuth sessions on Android:
+ * - Launches Chrome Custom Tabs for RFC 7636 PKCE / `agy auth login` handshakes.
+ * - Handles `codedroid://auth/callback` and `codedroid://auth/done` deep links.
+ * - Persists credentials in Android Keystore-backed `EncryptedSharedPreferences`
+ *   synchronized with Rust's `$XDG_CONFIG_HOME/agy/credentials.json` (mode `0600`)
+ *   strictly via in-process JNI calls.
+ */
+class AuthManager(context: Context) {
+    private val appContext = context.applicationContext
+    private val prefsLock = Any()
+
+    @Volatile
+    private var cachedPrefs: SharedPreferences? = null
+
+    private fun securePrefs(): SharedPreferences {
+        cachedPrefs?.let { return it }
+        synchronized(prefsLock) {
+            cachedPrefs?.let { return it }
+            val created = try {
+                openEncryptedPrefs()
+            } catch (err: Exception) {
+                if (err is GeneralSecurityException || err is IOException) {
+                    Log.w(TAG, "Encrypted preferences unreadable; resetting stored OAuth credentials")
+                    appContext.deleteSharedPreferences(PREFS_FILE)
+                    openEncryptedPrefs()
+                } else {
+                    throw err
+                }
+            }
+            cachedPrefs = created
+            return created
+        }
+    }
+
+    private fun openEncryptedPrefs(): SharedPreferences {
+        val masterKey = MasterKey.Builder(appContext)
+            .setKeyScheme(MasterKey.KeyScheme.AES256_GCM)
+            .build()
+        return EncryptedSharedPreferences.create(
+            appContext,
+            PREFS_FILE,
+            masterKey,
+            EncryptedSharedPreferences.PrefKeyEncryptionScheme.AES256_SIV,
+            EncryptedSharedPreferences.PrefValueEncryptionScheme.AES256_GCM
+        )
+    }
+
+    /**
+     * Reconciles Android Keystore credentials with `$XDG_CONFIG_HOME/agy/credentials.json`
+     * without exposing tokens to WebView JavaScript or logs.
+     */
+    suspend fun syncStoredCredentialsToEngine(): String = withContext(Dispatchers.IO) {
+        val stored = securePrefs().getString(KEY_CREDENTIALS_JSON, null)
+        if (!stored.isNullOrBlank()) {
+            try {
+                NativeBridge.importCredentials(stored)
+            } catch (err: RuntimeException) {
+                Log.w(TAG, "Stored subscription credentials rejected by engine: ${err.message}")
+                clearStoredCredentials()
+            }
+        }
+        persistEngineCredentialsBlocking()
+        NativeBridge.getAuthStatus()
+    }
+
+    suspend fun persistEngineCredentials() = withContext(Dispatchers.IO) {
+        persistEngineCredentialsBlocking()
+    }
+
+    private fun persistEngineCredentialsBlocking() {
+        val exported = try {
+            NativeBridge.exportCredentials()
+        } catch (err: RuntimeException) {
+            Log.w(TAG, "Unable to snapshot credentials from engine: ${err.message}")
+            return
+        }
+        val editor = securePrefs().edit()
+        if (exported.isNullOrBlank()) {
+            editor.remove(KEY_CREDENTIALS_JSON)
+        } else {
+            editor.putString(KEY_CREDENTIALS_JSON, exported)
+        }
+        editor.apply()
+    }
+
+    fun clearStoredCredentials() {
+        securePrefs().edit().remove(KEY_CREDENTIALS_JSON).apply()
+    }
+
+    fun launchCustomTab(activity: Activity, rawUrl: String) {
+        val uri = parseAllowedAuthUri(rawUrl)
+            ?: throw IllegalArgumentException("Blocked disallowed URL scheme for auth launch")
+
+        val colorParams = CustomTabColorSchemeParams.Builder()
+            .setToolbarColor(Color.parseColor("#1E1E1E"))
+            .setNavigationBarColor(Color.parseColor("#252526"))
+            .build()
+
+        val customTabsIntent = CustomTabsIntent.Builder()
+            .setDefaultColorSchemeParams(colorParams)
+            .setColorScheme(CustomTabsIntent.COLOR_SCHEME_DARK)
+            .setShowTitle(true)
+            .setShareState(CustomTabsIntent.SHARE_STATE_OFF)
+            .build()
+
+        try {
+            customTabsIntent.launchUrl(activity, uri)
+        } catch (_: ActivityNotFoundException) {
+            val fallback = Intent(Intent.ACTION_VIEW, uri).apply {
+                addCategory(Intent.CATEGORY_BROWSABLE)
+            }
+            activity.startActivity(fallback)
+        }
+    }
+
+    fun extractAuthCallbackUri(intent: Intent?): Uri? {
+        if (intent?.action != Intent.ACTION_VIEW) return null
+        val uri = intent.data ?: return null
+        if (!CALLBACK_SCHEME.equals(uri.scheme, ignoreCase = true)) return null
+        if (!CALLBACK_HOST.equals(uri.host, ignoreCase = true)) return null
+        val path = uri.path ?: return null
+        return if (path.startsWith("/callback") || path.startsWith("/done")) uri else null
+    }
+
+    suspend fun completeCallbackUri(uri: Uri): String = withContext(Dispatchers.IO) {
+        val path = uri.path.orEmpty()
+        val statusJson = if (path.startsWith("/callback")) {
+            NativeBridge.completeAuthCallback(uri.toString())
+        } else {
+            NativeBridge.getAuthStatus()
+        }
+        persistEngineCredentialsBlocking()
+        statusJson
+    }
+
+    companion object {
+        private const val TAG = "CodeDroidAuth"
+        private const val PREFS_FILE = "codedroid_secure_auth"
+        private const val KEY_CREDENTIALS_JSON = "subscription_credentials_json"
+        private const val CALLBACK_SCHEME = "codedroid"
+        private const val CALLBACK_HOST = "auth"
+
+        fun parseAllowedAuthUri(rawUrl: String): Uri? {
+            val trimmed = rawUrl.trim()
+            if (trimmed.isEmpty()) return null
+            val uri = Uri.parse(trimmed)
+            val scheme = uri.scheme?.lowercase() ?: return null
+            if (scheme == "https") return uri
+            if (scheme == "http") {
+                val host = uri.host?.lowercase()
+                if (host == "127.0.0.1" || host == "localhost") {
+                    return uri
+                }
+            }
+            return null
+        }
+    }
+}
