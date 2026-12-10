@@ -1260,7 +1260,13 @@
 
   async function startLogin(flow) {
     state.authLoading = true;
+    state.auth.last_error = null;
     updateAuthUi();
+    const slowHintTimer = setTimeout(() => {
+      if (state.authLoading && els.btnLoginText) {
+        els.btnLoginText.textContent = 'Menyiapkan layanan login…';
+      }
+    }, 4000);
     try {
       const hasNative = Boolean(window.AndroidHost && typeof window.AndroidHost.launchAuthUrl === 'function');
       const resp = await apiFetch('/api/auth/login', {
@@ -1290,6 +1296,7 @@
       state.auth.last_error = 'Tidak dapat menghubungi layanan auth: ' + err.message;
       updateAuthUi();
     } finally {
+      clearTimeout(slowHintTimer);
       state.authLoading = false;
       updateAuthUi();
     }
@@ -3728,6 +3735,13 @@
     window.addEventListener('codedroid:auth-updated', (e) => {
       if (e.detail && typeof e.detail === 'object') applyAuthStatus(e.detail);
       else refreshAuthStatus(true);
+    });
+
+    window.addEventListener('codedroid:auth-cancelled', () => {
+      stopAuthPolling();
+      state.loginPending = false;
+      state.authLoading = false;
+      updateAuthUi();
     });
 
     window.addEventListener('codedroid:files-picked', (e) => {

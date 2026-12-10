@@ -162,6 +162,7 @@ pub fn start_core_engine(paths: EnginePathsInput) -> Result<EngineStartPayload> 
         config.set_bound_port(port)?;
 
         auth.spawn_refresh_loop(shutdown_tx.subscribe());
+        auth.spawn_native_agy_warmup(shutdown_tx.subscribe());
 
         let router = server::build_router(&state);
         let server_task = tokio::spawn(async move {

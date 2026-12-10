@@ -44,10 +44,28 @@ const DEFAULT_TOKEN_TTL_SECS: u64 = 3600;
 const BACKGROUND_REFRESH_INTERVAL_SECS: u64 = 60;
 const HTTP_TIMEOUT_SECS: u64 = 20;
 const REVOKE_TIMEOUT_SECS: u64 = 6;
-const CLI_HANDSHAKE_URL_TIMEOUT_SECS: u64 = 15;
-const CLI_STATUS_TIMEOUT_SECS: u64 = 12;
-const ACP_INIT_TIMEOUT_SECS: u64 = 10;
-const ACP_LOGOUT_TIMEOUT_SECS: u64 = 6;
+const CLI_HANDSHAKE_URL_TIMEOUT_SECS: u64 = 45;
+const CLI_STATUS_TIMEOUT_SECS: u64 = 30;
+const ACP_INIT_TIMEOUT_SECS: u64 = 45;
+const ACP_LOGOUT_TIMEOUT_SECS: u64 = 15;
+#[cfg(not(test))]
+const ACP_WARMUP_TIMEOUT_SECS: u64 = 25;
+const NATIVE_AGY_STRIPPED_RUNTIME_VARS: &[&str] = &[
+    "PYTHONHOME",
+    "PYTHONPATH",
+    "PYTHONDONTWRITEBYTECODE",
+    "PYTHONUTF8",
+    "GOROOT",
+    "GOPATH",
+    "GOCACHE",
+    "GOMODCACHE",
+    "CGO_ENABLED",
+    "GOOS",
+    "GOARCH",
+    "GOTOOLCHAIN",
+    "GIT_EXEC_PATH",
+    "LD_LIBRARY_PATH",
+];
 const AVATAR_TIMEOUT_SECS: u64 = 10;
 const MAX_AVATAR_BYTES: usize = 2 * 1024 * 1024;
 const GOOGLE_USERINFO_URL: &str = "https://www.googleapis.com/oauth2/v2/userinfo";
@@ -518,6 +536,55 @@ impl AuthManager {
 
     pub fn subscribe_logout(&self) -> watch::Receiver<u64> {
         self.logout_tx.subscribe()
+    }
+
+    pub fn spawn_native_agy_warmup(self: &Arc<Self>, mut shutdown: watch::Receiver<bool>) {
+        #[cfg(not(test))]
+        {
+            if !self.config.is_native_agy() {
+                return;
+            }
+            let manager = Arc::clone(self);
+            tokio::spawn(async move {
+                let Ok(mut cmd) = manager.config.build_agy_command() else {
+                    return;
+                };
+                manager.prepare_clean_native_agy_cmd(&mut cmd);
+                cmd.arg("--help")
+                    .stdin(Stdio::null())
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null())
+                    .kill_on_drop(true);
+                let Ok(mut child) = cmd.spawn() else {
+                    return;
+                };
+                tokio::select! {
+                    _ = shutdown.changed() => {
+                        let _ = child.kill().await;
+                        let _ = child.wait().await;
+                    }
+                    _ = time::timeout(Duration::from_secs(ACP_WARMUP_TIMEOUT_SECS), child.wait()) => {
+                        if let Ok(None) = child.try_wait() {
+                            let _ = child.kill().await;
+                            let _ = child.wait().await;
+                        }
+                        debug!("Completed background page-cache warmup for native agy binary");
+                    }
+                }
+            });
+        }
+        #[cfg(test)]
+        let _ = &mut shutdown;
+    }
+
+    fn prepare_clean_native_agy_cmd(&self, cmd: &mut tokio::process::Command) {
+        if !self.config.is_native_agy() {
+            return;
+        }
+        let _ = fs::create_dir_all(self.config.home_dir.join(".gemini"));
+        for var in NATIVE_AGY_STRIPPED_RUNTIME_VARS {
+            cmd.env_remove(var);
+        }
     }
 
     pub fn spawn_refresh_loop(self: &Arc<Self>, mut shutdown: watch::Receiver<bool>) {
@@ -1345,6 +1412,37 @@ impl AuthManager {
     }
 
     async fn start_native_acp_login(self: &Arc<Self>) -> Result<LoginResponse, AuthError> {
+        // Attempt up to 2 times so a first-launch cold-start eMMC hiccup recovers automatically.
+        let mut last_err: Option<AuthError> = None;
+        for attempt in 1..=2 {
+            match self.start_native_acp_login_once().await {
+                Ok(resp) => return Ok(resp),
+                Err(err) => {
+                    let retryable = match &err {
+                        AuthError::CliHandshakeFailed(msg) => {
+                            let lower = msg.to_ascii_lowercase();
+                            lower.contains("failed to initialize")
+                                || lower.contains("timed out")
+                                || lower.contains("exited before")
+                        }
+                        _ => false,
+                    };
+                    if attempt == 1 && retryable {
+                        warn!("Native agy ACP login attempt 1 failed ({err}); retrying once...");
+                        last_err = Some(err);
+                        time::sleep(Duration::from_millis(300)).await;
+                        continue;
+                    }
+                    return Err(err);
+                }
+            }
+        }
+        Err(last_err.unwrap_or_else(|| {
+            AuthError::CliHandshakeFailed("native agy ACP server failed to initialize".to_string())
+        }))
+    }
+
+    async fn start_native_acp_login_once(self: &Arc<Self>) -> Result<LoginResponse, AuthError> {
         self.terminate_cli_login().await;
 
         let capture_path = self
@@ -1357,12 +1455,15 @@ impl AuthManager {
             .config
             .build_agy_command()
             .map_err(|e| AuthError::CliHandshakeFailed(e.to_string()))?;
+        self.prepare_clean_native_agy_cmd(&mut cmd);
+        let browser_shim = self.config.auth_bin_dir.join("xdg-open");
         cmd.args(["acp", "--disable-telemetry"])
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .env("PATH", self.config.auth_bin_path_env())
             .env("DISPLAY", ":0")
+            .env("BROWSER", &browser_shim)
             .env("CODEDROID_AUTH_URL_FILE", &capture_path)
             .env_remove("SSH_CONNECTION")
             .env_remove("SSH_CLIENT")
@@ -1379,11 +1480,33 @@ impl AuthManager {
         let stdout = child.stdout.take().ok_or_else(|| {
             AuthError::CliHandshakeFailed("native agy ACP stdout unavailable".to_string())
         })?;
+
+        let stderr_tail: Arc<std::sync::Mutex<Vec<String>>> =
+            Arc::new(std::sync::Mutex::new(Vec::new()));
+        let (stderr_url_tx, mut stderr_url_rx) = tokio::sync::mpsc::channel::<String>(4);
         if let Some(stderr) = child.stderr.take() {
+            let tail = Arc::clone(&stderr_tail);
             tokio::spawn(async move {
                 let mut lines = BufReader::new(stderr).lines();
+                let mut sent_url = false;
                 while let Ok(Some(line)) = lines.next_line().await {
                     debug!(target: "agy_acp_auth", "{line}");
+                    let trimmed = line.trim();
+                    if !trimmed.is_empty() {
+                        if let Ok(mut buf) = tail.lock() {
+                            if buf.len() >= 40 {
+                                buf.remove(0);
+                            }
+                            buf.push(trimmed.to_string());
+                        }
+                        if !sent_url {
+                            if let Some(url) = extract_google_oauth_url(trimmed) {
+                                if stderr_url_tx.try_send(url).is_ok() {
+                                    sent_url = true;
+                                }
+                            }
+                        }
+                    }
                 }
             });
         }
@@ -1397,36 +1520,76 @@ impl AuthManager {
             "params": {
                 "protocolVersion": 1,
                 "clientCapabilities": {},
-                "clientInfo": { "name": "sukicode", "version": env!("CARGO_PKG_VERSION") }
+                "clientInfo": { "name": "singularity", "version": env!("CARGO_PKG_VERSION") }
             }
         });
         let init_line = format!("{init_req}\n");
         if let Err(err) = stdin.write_all(init_line.as_bytes()).await {
-            let _ = child.kill().await;
-            return Err(AuthError::CliHandshakeFailed(format!(
-                "failed writing ACP initialize: {err}"
+            let status = wait_child_exit_briefly(&mut child).await;
+            return Err(AuthError::CliHandshakeFailed(format_acp_failure_detail(
+                &format!("failed writing ACP initialize: {err}"),
+                status,
+                &stderr_tail,
             )));
         }
         let _ = stdin.flush().await;
 
-        let init_ok = time::timeout(Duration::from_secs(ACP_INIT_TIMEOUT_SECS), async {
+        enum InitOutcome {
+            Ok,
+            RpcError(String),
+            StdoutClosed,
+        }
+
+        let init_result = time::timeout(Duration::from_secs(ACP_INIT_TIMEOUT_SECS), async {
             while let Ok(Some(line)) = stdout_lines.next_line().await {
                 if let Ok(val) = serde_json::from_str::<serde_json::Value>(&line) {
                     if val.get("id").and_then(|v| v.as_i64()) == Some(1) {
-                        return val.get("error").is_none();
+                        if let Some(err_obj) = val.get("error") {
+                            let msg = err_obj
+                                .get("message")
+                                .and_then(|v| v.as_str())
+                                .unwrap_or("ACP initialize returned an error")
+                                .to_string();
+                            return InitOutcome::RpcError(msg);
+                        }
+                        return InitOutcome::Ok;
                     }
                 }
             }
-            false
+            InitOutcome::StdoutClosed
         })
-        .await
-        .unwrap_or(false);
+        .await;
 
-        if !init_ok {
-            let _ = child.kill().await;
-            return Err(AuthError::CliHandshakeFailed(
-                "native agy ACP server failed to initialize".to_string(),
-            ));
+        match init_result {
+            Ok(InitOutcome::Ok) => {}
+            Ok(InitOutcome::RpcError(msg)) => {
+                let _ = child.kill().await;
+                let _ = child.wait().await;
+                return Err(AuthError::CliHandshakeFailed(format_acp_failure_detail(
+                    &format!("native agy ACP initialize error: {msg}"),
+                    None,
+                    &stderr_tail,
+                )));
+            }
+            Ok(InitOutcome::StdoutClosed) => {
+                let status = wait_child_exit_briefly(&mut child).await;
+                return Err(AuthError::CliHandshakeFailed(format_acp_failure_detail(
+                    "native agy ACP server failed to initialize",
+                    status,
+                    &stderr_tail,
+                )));
+            }
+            Err(_) => {
+                let _ = child.kill().await;
+                let _ = child.wait().await;
+                return Err(AuthError::CliHandshakeFailed(format_acp_failure_detail(
+                    &format!(
+                        "native agy ACP server timed out after {ACP_INIT_TIMEOUT_SECS}s during initialize"
+                    ),
+                    None,
+                    &stderr_tail,
+                )));
+            }
         }
 
         let auth_req = serde_json::json!({
@@ -1437,9 +1600,11 @@ impl AuthManager {
         });
         let auth_line = format!("{auth_req}\n");
         if let Err(err) = stdin.write_all(auth_line.as_bytes()).await {
-            let _ = child.kill().await;
-            return Err(AuthError::CliHandshakeFailed(format!(
-                "failed sending ACP authenticate request: {err}"
+            let status = wait_child_exit_briefly(&mut child).await;
+            return Err(AuthError::CliHandshakeFailed(format_acp_failure_detail(
+                &format!("failed sending ACP authenticate request: {err}"),
+                status,
+                &stderr_tail,
             )));
         }
         let _ = stdin.flush().await;
@@ -1453,9 +1618,12 @@ impl AuthManager {
                 _ = time::sleep_until(deadline) => {
                     let _ = fs::remove_file(&capture_path);
                     let _ = child.kill().await;
-                    return Err(AuthError::CliHandshakeFailed(
-                        "timed out waiting for Google sign-in URL from native agy".to_string(),
-                    ));
+                    let _ = child.wait().await;
+                    return Err(AuthError::CliHandshakeFailed(format_acp_failure_detail(
+                        &format!("timed out after {CLI_HANDSHAKE_URL_TIMEOUT_SECS}s waiting for Google sign-in URL from native agy"),
+                        None,
+                        &stderr_tail,
+                    )));
                 }
                 _ = poll.tick() => {
                     if let Ok(raw) = fs::read_to_string(&capture_path) {
@@ -1465,6 +1633,13 @@ impl AuthManager {
                             captured_url = candidate;
                             break;
                         }
+                    }
+                }
+                maybe_url = stderr_url_rx.recv() => {
+                    if let Some(url) = maybe_url {
+                        let _ = fs::remove_file(&capture_path);
+                        captured_url = url;
+                        break;
                     }
                 }
                 next_line = stdout_lines.next_line() => {
@@ -1481,7 +1656,11 @@ impl AuthManager {
                                             .and_then(|v| v.as_str())
                                             .unwrap_or("Native Google OAuth failed")
                                             .to_string();
-                                        return Err(AuthError::CliHandshakeFailed(msg));
+                                        return Err(AuthError::CliHandshakeFailed(format_acp_failure_detail(
+                                            &msg,
+                                            None,
+                                            &stderr_tail,
+                                        )));
                                     }
                                     let result_val = val.get("result").cloned().unwrap_or(serde_json::Value::Null);
                                     self.finalize_native_login(&result_val).await;
@@ -1494,13 +1673,20 @@ impl AuthManager {
                                     });
                                 }
                             }
+                            if let Some(url) = extract_google_oauth_url(&line) {
+                                let _ = fs::remove_file(&capture_path);
+                                captured_url = url;
+                                break;
+                            }
                         }
                         Ok(None) | Err(_) => {
                             let _ = fs::remove_file(&capture_path);
-                            let _ = child.kill().await;
-                            return Err(AuthError::CliHandshakeFailed(
-                                "native agy ACP process exited before starting Google OAuth".to_string(),
-                            ));
+                            let status = wait_child_exit_briefly(&mut child).await;
+                            return Err(AuthError::CliHandshakeFailed(format_acp_failure_detail(
+                                "native agy ACP process exited before starting Google OAuth",
+                                status,
+                                &stderr_tail,
+                            )));
                         }
                     }
                 }
@@ -1577,13 +1763,7 @@ impl AuthManager {
     async fn finalize_native_login(&self, result_val: &serde_json::Value) {
         let mut claims = extract_claims_from_value(result_val);
         if claims.subscription_tier.is_none() {
-            if let Some(meta_tier) = result_val
-                .pointer("/_meta/antigravity/tier")
-                .or_else(|| result_val.pointer("/_meta/tier"))
-                .and_then(|v| v.as_str())
-            {
-                claims.subscription_tier = normalize_paid_tier_name(meta_tier);
-            }
+            claims.subscription_tier = extract_acp_meta_tier(result_val);
         }
         let now = unix_now_secs();
         let existing = self.state.read().await.credentials.clone();
@@ -1699,6 +1879,7 @@ impl AuthManager {
             .config
             .build_agy_command()
             .map_err(|e| AuthError::Internal(e.to_string()))?;
+        self.prepare_clean_native_agy_cmd(&mut cmd);
         cmd.args(args)
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
@@ -2022,6 +2203,7 @@ impl AuthManager {
         let Ok(mut cmd) = self.config.build_agy_command() else {
             return;
         };
+        self.prepare_clean_native_agy_cmd(&mut cmd);
         cmd.args(["acp", "--disable-telemetry"])
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -2514,6 +2696,111 @@ fn extract_https_url(line: &str) -> Option<String> {
         }
     }
     None
+}
+
+fn extract_google_oauth_url(line: &str) -> Option<String> {
+    let stripped = strip_ansi(line);
+    for token in stripped.split(|c: char| c.is_whitespace() || matches!(c, '"' | '\'' | '<' | '>' | '(' | ')')) {
+        let trimmed = token.trim_matches(|c: char| matches!(c, ',' | ';' | '[' | ']' | '{' | '}' | '.'));
+        if !trimmed.starts_with("https://") {
+            continue;
+        }
+        let Ok(parsed) = Url::parse(trimmed) else {
+            continue;
+        };
+        let host = parsed.host_str().unwrap_or("").to_ascii_lowercase();
+        let path = parsed.path().to_ascii_lowercase();
+        if host == "accounts.google.com"
+            && (path.contains("oauth") || path.contains("signin") || path.contains("auth"))
+        {
+            return Some(parsed.into());
+        }
+    }
+    None
+}
+
+fn extract_acp_meta_tier(result_val: &serde_json::Value) -> Option<String> {
+    for ptr in [
+        "/_meta/antigravity/tier/name",
+        "/_meta/antigravity/tier/id",
+        "/_meta/antigravity/tier",
+        "/_meta/tier/name",
+        "/_meta/tier/id",
+        "/_meta/tier",
+    ] {
+        if let Some(raw) = result_val.pointer(ptr).and_then(|v| v.as_str()) {
+            if let Some(norm) = normalize_paid_tier_name(raw) {
+                return Some(norm);
+            }
+        }
+    }
+    None
+}
+
+async fn wait_child_exit_briefly(child: &mut Child) -> Option<std::process::ExitStatus> {
+    match time::timeout(Duration::from_millis(1200), child.wait()).await {
+        Ok(Ok(status)) => Some(status),
+        _ => {
+            let _ = child.kill().await;
+            time::timeout(Duration::from_millis(500), child.wait())
+                .await
+                .ok()
+                .and_then(|r| r.ok())
+        }
+    }
+}
+
+fn format_acp_failure_detail(
+    base: &str,
+    status: Option<std::process::ExitStatus>,
+    stderr_tail: &std::sync::Mutex<Vec<String>>,
+) -> String {
+    let mut parts = vec![base.to_string()];
+    if let Some(st) = status {
+        #[cfg(unix)]
+        {
+            use std::os::unix::process::ExitStatusExt;
+            if let Some(sig) = st.signal() {
+                parts.push(format!("signal {sig}"));
+            } else if let Some(code) = st.code() {
+                parts.push(format!("exit {code}"));
+            }
+        }
+        #[cfg(not(unix))]
+        {
+            if let Some(code) = st.code() {
+                parts.push(format!("exit {code}"));
+            }
+        }
+    }
+    if let Ok(lines) = stderr_tail.lock() {
+        let joined = lines.join("\n");
+        let cleaned = clean_agy_error_text(&joined);
+        let meaningful: Vec<&str> = cleaned
+            .lines()
+            .map(str::trim)
+            .filter(|l| {
+                let is_glog_info = l.len() >= 6
+                    && l.starts_with('I')
+                    && l.as_bytes()[1..5].iter().all(|b| b.is_ascii_digit());
+                !l.is_empty()
+                    && !is_glog_info
+                    && !l.contains("Starting ACP server")
+                    && !l.contains("Running ACP RPC loop")
+                    && !l.contains("ACP Request received")
+                    && !l.contains("Sending initialize response")
+            })
+            .collect();
+        if !meaningful.is_empty() {
+            let start = meaningful.len().saturating_sub(4);
+            let snippet = meaningful[start..].join(" | ");
+            let truncated: String = snippet.chars().take(280).collect();
+            if !truncated.is_empty() {
+                parts.push(truncated);
+            }
+        }
+    }
+    parts.join(" — ")
 }
 
 fn random_base64url(byte_len: usize) -> String {
@@ -3782,5 +4069,36 @@ mod tests {
         let mut hints = GoogleProfileHints::default();
         extract_google_hints_from_value(&state_json, &mut hints, 0);
         assert_eq!(hints.subscription_tier.as_deref(), Some("Pro"));
+    }
+
+    #[test]
+    fn extracts_acp_v15_object_tier_and_google_oauth_url() {
+        let res = serde_json::json!({
+            "_meta": {
+                "antigravity": {
+                    "tier": {
+                        "name": "Google AI Pro",
+                        "id": "g1-pro-tier",
+                        "upgradeUri": "https://antigravity.google/g1-upgrade"
+                    }
+                }
+            }
+        });
+        assert_eq!(extract_acp_meta_tier(&res).as_deref(), Some("Pro"));
+
+        let line = r#"Open this URL: "https://accounts.google.com/o/oauth2/v2/auth?client_id=abc&redirect_uri=http%3A%2F%2F127.0.0.1%3A9999""#;
+        assert_eq!(
+            extract_google_oauth_url(line).as_deref(),
+            Some("https://accounts.google.com/o/oauth2/v2/auth?client_id=abc&redirect_uri=http%3A%2F%2F127.0.0.1%3A9999")
+        );
+        assert!(extract_google_oauth_url("https://antigravity.google/g1-upgrade").is_none());
+
+        let tail = std::sync::Mutex::new(vec![
+            "I1210 13:00:10.872 1 serve.go:30] Starting ACP server".to_string(),
+            "Error: failed to bind loopback listener".to_string(),
+        ]);
+        let detail = format_acp_failure_detail("native agy ACP server failed to initialize", None, &tail);
+        assert!(detail.contains("native agy ACP server failed to initialize"));
+        assert!(detail.contains("failed to bind loopback listener"));
     }
 }

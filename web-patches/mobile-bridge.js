@@ -319,6 +319,9 @@
       }
       window.dispatchEvent(new CustomEvent('codedroid:auth-updated', { detail }));
     },
+    onAuthCancelled() {
+      window.dispatchEvent(new CustomEvent('codedroid:auth-cancelled'));
+    },
     onAuthCompleted() {
       if (window.AndroidHost && typeof window.AndroidHost.onAuthCompleted === 'function') {
         window.AndroidHost.onAuthCompleted();

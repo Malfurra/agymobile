@@ -1,7 +1,6 @@
 package dev.codedroid
 
 import android.app.Activity
-import android.content.ActivityNotFoundException
 import android.content.Context
 import android.content.Intent
 import android.content.SharedPreferences
@@ -131,7 +130,7 @@ class AuthManager(context: Context) {
             .build()
 
         val sheetHeightPx = (activity.resources.displayMetrics.heightPixels * 0.72f).toInt().coerceAtLeast(480)
-        val customTabsIntent = CustomTabsIntent.Builder()
+        val sheetIntent = CustomTabsIntent.Builder()
             .setDefaultColorSchemeParams(colorParams)
             .setColorScheme(CustomTabsIntent.COLOR_SCHEME_DARK)
             .setInitialActivityHeightPx(sheetHeightPx, CustomTabsIntent.ACTIVITY_HEIGHT_ADJUSTABLE)
@@ -144,8 +143,22 @@ class AuthManager(context: Context) {
             .build()
 
         try {
-            customTabsIntent.launchUrl(activity, uri)
-        } catch (_: ActivityNotFoundException) {
+            sheetIntent.launchUrl(activity, uri)
+            return
+        } catch (_: Exception) {
+            // Some OEM browsers reject partial-height Custom Tabs; retry standard dark Custom Tab.
+        }
+
+        val standardTabIntent = CustomTabsIntent.Builder()
+            .setDefaultColorSchemeParams(colorParams)
+            .setColorScheme(CustomTabsIntent.COLOR_SCHEME_DARK)
+            .setShowTitle(true)
+            .setShareState(CustomTabsIntent.SHARE_STATE_OFF)
+            .build()
+
+        try {
+            standardTabIntent.launchUrl(activity, uri)
+        } catch (_: Exception) {
             val fallback = Intent(Intent.ACTION_VIEW, uri).apply {
                 addCategory(Intent.CATEGORY_BROWSABLE)
             }
