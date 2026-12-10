@@ -1,4 +1,4 @@
-name: Build & Release SukiCode Android APKs
+name: Build & Release Singularity Android APKs
 
 on:
   push:
@@ -139,8 +139,27 @@ jobs:
           ls -lh android/app/src/main/jniLibs/arm64-v8a/libyaegi.so android/app/src/bluestacks/jniLibs/x86_64/libyaegi.so
           rm -rf "${YAEGI_DIR}" "$(go env GOMODCACHE)" "$(go env GOCACHE)" || true
 
-      - name: Bundle & Brotli-compress standalone 1:1 Antigravity 2.0 Mobile App
+      - name: Bundle & Brotli-compress standalone 1:1 Singularity Mobile App
         run: bash scripts/fetch-vscode-web.sh
+
+      - name: Resolve Singularity release tag & version
+        id: meta
+        run: |
+          set -euo pipefail
+          if [[ "${GITHUB_REF_TYPE}" == "tag" ]]; then
+            TAG="${GITHUB_REF_NAME}"
+            VER="${TAG#v}"
+          elif [[ -n "${{ github.event.inputs.release_tag }}" ]]; then
+            TAG="${{ github.event.inputs.release_tag }}"
+            VER="${TAG#v}"
+          else
+            VER="1.0.${GITHUB_RUN_NUMBER}"
+            TAG="v${VER}"
+          fi
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+          echo "version_name=${VER}" >> "$GITHUB_OUTPUT"
+          echo "version_code=${GITHUB_RUN_NUMBER}" >> "$GITHUB_OUTPUT"
+          echo "Resolved Singularity release: tag=${TAG} versionName=${VER} versionCode=${GITHUB_RUN_NUMBER}"
 
       - name: Prepare APK signing keystore
         env:
@@ -159,13 +178,13 @@ jobs:
           else
             keytool -genkeypair -v \
               -keystore release-keys/release.keystore \
-              -alias sukicode \
+              -alias singularity \
               -keyalg RSA -keysize 2048 -validity 10000 \
-              -storepass sukicode-release -keypass sukicode-release \
-              -dname "CN=SukiCode, OU=Mobile, O=CodeDroid, L=Jakarta, C=ID"
-            echo "KEYSTORE_PASS=sukicode-release" >> "$GITHUB_ENV"
-            echo "KEY_ALIAS=sukicode" >> "$GITHUB_ENV"
-            echo "KEY_PASS=sukicode-release" >> "$GITHUB_ENV"
+              -storepass singularity-release -keypass singularity-release \
+              -dname "CN=Singularity, OU=Mobile, O=Singularity, L=Jakarta, C=ID"
+            echo "KEYSTORE_PASS=singularity-release" >> "$GITHUB_ENV"
+            echo "KEY_ALIAS=singularity" >> "$GITHUB_ENV"
+            echo "KEY_PASS=singularity-release" >> "$GITHUB_ENV"
           fi
 
       - name: Build & sign ARM64 Release APK (Android phones)
@@ -173,90 +192,100 @@ jobs:
           set -euo pipefail
           chmod +x android/gradlew
           mkdir -p dist
-          (cd android && ./gradlew assembleArm64Release --no-daemon)
+          (cd android && ./gradlew assembleArm64Release --no-daemon \
+            -PappVersionCode="${{ steps.meta.outputs.version_code }}" \
+            -PappVersionName="${{ steps.meta.outputs.version_name }}")
 
           BT="${ANDROID_HOME}/build-tools/34.0.0"
           RAW="android/app/build/outputs/apk/arm64/release/app-arm64-release-unsigned.apk"
           [[ -f "$RAW" ]] || RAW="android/app/build/outputs/apk/arm64/release/app-arm64-release.apk"
 
-          "${BT}/zipalign" -f -p 4 "$RAW" dist/SukiCode-arm64-aligned.apk
+          "${BT}/zipalign" -f -p 4 "$RAW" dist/Singularity-arm64-aligned.apk
           "${BT}/apksigner" sign \
             --ks release-keys/release.keystore \
             --ks-key-alias "${KEY_ALIAS}" \
             --ks-pass "pass:${KEYSTORE_PASS}" \
             --key-pass "pass:${KEY_PASS}" \
-            --out dist/SukiCode-arm64.apk \
-            dist/SukiCode-arm64-aligned.apk
-          "${BT}/apksigner" verify dist/SukiCode-arm64.apk
-          rm -rf dist/SukiCode-arm64-aligned.apk dist/*.idsig android/app/build/intermediates android/app/build/outputs
+            --out dist/Singularity-arm64.apk \
+            dist/Singularity-arm64-aligned.apk
+          "${BT}/apksigner" verify dist/Singularity-arm64.apk
+          rm -rf dist/Singularity-arm64-aligned.apk dist/*.idsig android/app/build/intermediates android/app/build/outputs
 
       - name: Build & sign x86_64 Release APK (BlueStacks / Emulators)
         run: |
           set -euo pipefail
-          (cd android && ./gradlew assembleBluestacksRelease --no-daemon)
+          (cd android && ./gradlew assembleBluestacksRelease --no-daemon \
+            -PappVersionCode="${{ steps.meta.outputs.version_code }}" \
+            -PappVersionName="${{ steps.meta.outputs.version_name }}")
 
           BT="${ANDROID_HOME}/build-tools/34.0.0"
           RAW="android/app/build/outputs/apk/bluestacks/release/app-bluestacks-release-unsigned.apk"
           [[ -f "$RAW" ]] || RAW="android/app/build/outputs/apk/bluestacks/release/app-bluestacks-release.apk"
 
-          "${BT}/zipalign" -f -p 4 "$RAW" dist/SukiCode-x86_64-aligned.apk
+          "${BT}/zipalign" -f -p 4 "$RAW" dist/Singularity-x86_64-aligned.apk
           "${BT}/apksigner" sign \
             --ks release-keys/release.keystore \
             --ks-key-alias "${KEY_ALIAS}" \
             --ks-pass "pass:${KEYSTORE_PASS}" \
             --key-pass "pass:${KEY_PASS}" \
-            --out dist/SukiCode-x86_64-bluestacks.apk \
-            dist/SukiCode-x86_64-aligned.apk
-          "${BT}/apksigner" verify dist/SukiCode-x86_64-bluestacks.apk
-          rm -rf dist/SukiCode-x86_64-aligned.apk dist/*.idsig android/app/build/intermediates android/app/build/outputs
+            --out dist/Singularity-x86_64-bluestacks.apk \
+            dist/Singularity-x86_64-aligned.apk
+          "${BT}/apksigner" verify dist/Singularity-x86_64-bluestacks.apk
+          rm -rf dist/Singularity-x86_64-aligned.apk dist/*.idsig android/app/build/intermediates android/app/build/outputs
 
-      - name: Generate SHA-256 checksums & resolve release tag
-        id: meta
+      - name: Generate SHA-256 checksums
         run: |
           set -euo pipefail
-          (cd dist && sha256sum SukiCode-arm64.apk SukiCode-x86_64-bluestacks.apk > SHA256SUMS.txt)
+          (cd dist && sha256sum Singularity-arm64.apk Singularity-x86_64-bluestacks.apk > SHA256SUMS.txt)
           cat dist/SHA256SUMS.txt
-
-          if [[ "${GITHUB_REF_TYPE}" == "tag" ]]; then
-            TAG="${GITHUB_REF_NAME}"
-          elif [[ -n "${{ github.event.inputs.release_tag }}" ]]; then
-            TAG="${{ github.event.inputs.release_tag }}"
-          else
-            SHORT_SHA="${GITHUB_SHA::7}"
-            TAG="v0.1.${GITHUB_RUN_NUMBER}-${SHORT_SHA}"
-          fi
-          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
 
       - name: Upload APK build artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: sukicode-apks-${{ steps.meta.outputs.tag }}
+          name: singularity-apks-${{ steps.meta.outputs.tag }}
           path: |
-            dist/SukiCode-arm64.apk
-            dist/SukiCode-x86_64-bluestacks.apk
+            dist/Singularity-arm64.apk
+            dist/Singularity-x86_64-bluestacks.apk
             dist/SHA256SUMS.txt
           retention-days: 14
+
+      - name: Delete all previous GitHub Releases and Tags
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          for rid in $(gh api "repos/${GITHUB_REPOSITORY}/releases?per_page=100" --paginate -q '.[].id'); do
+            echo "Deleting old release id=${rid}..."
+            gh api -X DELETE "repos/${GITHUB_REPOSITORY}/releases/${rid}" || true
+          done
+          for ref in $(gh api "repos/${GITHUB_REPOSITORY}/git/matching-refs/tags" --paginate -q '.[].ref'); do
+            tag_ref="${ref#refs/}"
+            echo "Deleting old tag ${tag_ref}..."
+            gh api -X DELETE "repos/${GITHUB_REPOSITORY}/git/refs/${tag_ref}" || true
+          done
 
       - name: Publish GitHub Release with downloadable APKs
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ steps.meta.outputs.tag }}
-          name: "Antigravity Mobile ${{ steps.meta.outputs.tag }} (1:1 AGY 2.0 + Localhost Preview)"
-          generate_release_notes: true
+          name: "Singularity ${{ steps.meta.outputs.tag }}"
+          generate_release_notes: false
           make_latest: true
           body: |
-            ## Antigravity Mobile — 1:1 Google Antigravity 2.0 for Android (Native `agy` + Localhost Live Preview)
+            ## Singularity ${{ steps.meta.outputs.tag }} — 1:1 Antigravity Mobile
 
             ### Download & Install (Langsung Pasang)
-            - **`SukiCode-arm64.apk`** — Untuk **HP Android ARM64** (Infinix, Samsung, Xiaomi, Pixel, OnePlus, dll., Android 8.0+ / API 26+).
-            - **`SukiCode-x86_64-bluestacks.apk`** — Untuk **Emulator x86_64** (BlueStacks 5, Android Studio x86_64 AVD).
+            - **`Singularity-arm64.apk`** — Untuk **HP Android ARM64** (Infinix, Samsung, Xiaomi, Pixel, OnePlus, dll., Android 8.0+ / API 26+).
+            - **`Singularity-x86_64-bluestacks.apk`** — Untuk **Emulator x86_64** (BlueStacks 5, Android Studio x86_64 AVD).
 
-            ### Fitur Utama (Rombak Penuh 1:1 Antigravity PC)
-            - **1:1 Antigravity 2.0 Mobile Interface** — bukan lagi berbasis VS Code web yang sempit! Langsung masuk ke **Antigravity Canvas** yang bersih & responsif (Sidebar Conversations/Projects + Center Agent Canvas + Auxiliary Pane untuk Preview/Files/Terminal/Run, otomatis tampil 3-pane ala PC di tablet/landscape/BlueStacks).
-            - **Localhost Live Preview Browser** — auto-deteksi port `localhost` / `127.0.0.1` (`Vite`, `Next.js`, `Express`, `Python http.server`, `Node`, `Go`) + reverse proxy dengan DevTools Console & error capture, toggle Mobile/Desktop 1024px, preview HTML statis, dan tombol satu ketuk **"Open Preview"** langsung dari chat atau terminal!
-            - **1:1 Plek Ketiplek `Models & Quota` (View Usage)** — kartu akun dengan foto profil Google asli, badge **Google AI Pro / Google AI Ultra**, mini quota bar di sidebar, chip model per grup (`GEMINI MODELS`, `CLAUDE AND GPT MODELS`), progress bar warna dinamis, persentase presisi, dan reset timer live.
-            - **Full Developer Runtimes Tertanam On-Device** — **Native `agy` CLI**, **Git + HTTPS (`git clone` langsung dari sidebar)**, **Bash**, **Node.js 24 LTS + `npm`/`npx`**, **Python 3.14 + `pdb`**, serta **Go 1.27 + `yaegi` pure-Go runner**.
+            ### Fitur Utama
+            - **Desain Monokrom 1:1 Singularity / Antigravity PC** — logo **S** bergaya Antigravity, bar kuota putih bersih, ikon workspace & storage hitam-putih, label **PRO / ULTRA** biru Google asli (tanpa background/stroke), dan pemilih model bersih tanpa label `AGY`/`CLAUDE`.
+            - **Login Google Native Account Picker** — langsung memilih akun Google di perangkat Android lalu konfirmasi cepat via bottom-sheet gelap.
+            - **Ringan & 60fps Tanpa Patah-Patah** — WebView hardware-accelerated, tanpa `backdrop-filter` berat, dan streaming canvas berbasis `requestAnimationFrame`.
+            - **Localhost Live Preview + Reverse Proxy** — auto-deteksi port localhost (`Vite`, `Next.js`, `Python`, `Node`, `Go`), toggle Direct / Proxy+DevTools Console, serta Mobile / Desktop 1024px viewport.
+            - **In-App Auto-Updater di Sidebar** — otomatis mendeteksi release GitHub terbaru dan langsung mengunduh APK update satu ketuk.
+            - **Full Developer Runtimes On-Device** — Native `agy`, Git + HTTPS, Bash, Node.js 24 LTS + `npm`/`npx`, Python 3.14 + `pdb`, Go 1.27 + `yaegi`.
           files: |
-            dist/SukiCode-arm64.apk
-            dist/SukiCode-x86_64-bluestacks.apk
+            dist/Singularity-arm64.apk
+            dist/Singularity-x86_64-bluestacks.apk
             dist/SHA256SUMS.txt

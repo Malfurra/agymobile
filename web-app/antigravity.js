@@ -6,16 +6,18 @@
 
   const MAX_DIFF_LINES = 1600;
   const AUTH_POLL_MS = 1500;
-  const PORT_POLL_MS = 4000;
+  const PORT_POLL_ACTIVE_MS = 4500;
+  const PORT_POLL_IDLE_MS = 14000;
   const MAX_WS_RECONNECTS = 4;
-  const THREADS_KEY = 'antigravity_mobile_threads_v2';
+  const THREADS_KEY = 'singularity_mobile_threads_v2';
   const MAX_THREADS = 30;
   const RUNNABLE_EXT_RE = /\.(html?|m?js|cjs|ts|py|go|sh)$/i;
   const LOCALHOST_URL_RE = /https?:\/\/(?:localhost|127\.0\.0\.1|0\.0\.0\.0|\[::1\]):(\d{4,5})(\/[^\s"'<>)\]]*)?/gi;
 
+  // Singularity sculpted flowing S emblem (1:1 Antigravity ribbon aesthetic)
   const AGY_ARCH_SVG =
-    '<svg viewBox="0 0 64 64" fill="currentColor" aria-hidden="true">' +
-    '<path d="M32 10c-5.4 0-9.6 3.5-12.4 10.6L10.8 46c-1.4 3.6.7 6.8 4.4 6.8 2.4 0 4.5-1.3 6.2-3.3 3.2-3.8 6.8-5.7 10.6-5.7s7.4 1.9 10.6 5.7c1.7 2 3.8 3.3 6.2 3.3 3.7 0 5.8-3.2 4.4-6.8l-8.8-25.4C41.6 13.5 37.4 10 32 10z"/>' +
+    '<svg viewBox="0 0 64 64" fill="none" stroke="currentColor" stroke-width="9.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
+    '<path d="M44 17.5 C40 12.5 23 11.5 19.5 19.5 C16 27.5 26 30 33 32 C40 34 48 37 44.5 45 C41 53 24 52 20 46.5"/>' +
     '</svg>';
 
   const SEND_SVG =
@@ -112,6 +114,13 @@
     diffMode: window.innerWidth <= 720 ? 'unified' : 'split',
     currentDiff: null,
     toastTimer: null,
+    // Stream render throttle for buttery 60fps on mobile
+    streamRafId: null,
+    streamLastRenderMs: 0,
+    streamPendingScroll: false,
+    // App update state
+    updateInfo: null,
+    lastPortPollMs: 0,
     // Localhost & Preview state
     detectedPorts: [],
     hintedPorts: new Set(),
@@ -427,14 +436,6 @@
     return cleanModelLabel(hit ? (hit.label || hit.id) : modelId) || modelId;
   }
 
-  function providerBadge(provider) {
-    const p = String(provider || '').toLowerCase();
-    if (p === 'antigravity') return { text: 'AGY', cls: 'is-agy' };
-    if (p === 'anthropic') return { text: 'CLAUDE', cls: 'is-claude' };
-    if (p === 'google') return { text: 'GEMINI', cls: 'is-google' };
-    return p ? { text: p.toUpperCase(), cls: '' } : null;
-  }
-
   function greetingFirstName() {
     const a = state.auth || {};
     if (a.display_name && a.display_name.trim()) return a.display_name.trim().split(/\s+/)[0];
@@ -644,6 +645,10 @@
     els.sbSearch = id('agy-sb-search');
     els.sbThreads = id('agy-sb-threads');
     els.sbUsage = id('agy-sb-usage');
+    els.sbUpdateBtn = id('agy-sb-update-btn');
+    els.sbUpdateText = id('agy-sb-update-text');
+    els.sbUpdateVer = id('agy-sb-update-ver');
+    els.sbUpdateDot = id('agy-sb-update-dot');
     els.sbTierPill = id('agy-sb-tier-pill');
     els.sbQuotaFill = id('agy-sb-quota-fill');
     els.sbQuotaSub = id('agy-sb-quota-sub');
@@ -1313,7 +1318,7 @@
       ? '<span class="agy-tier-pill ' + tier.cls + '">' + escapeHtml(tier.short) + '</span>'
       : '';
     const name = authed ? (auth.display_name || auth.email || 'Google Account') : 'Not signed in';
-    const sub = authed ? (auth.email || tier.full) : 'Masuk untuk menggunakan Antigravity';
+    const sub = authed ? (auth.email || tier.full) : 'Masuk untuk menggunakan Singularity';
 
     els.topPopover.innerHTML =
       '<div class="agy-acc-card">' +
@@ -1604,25 +1609,17 @@
         '</div>'
       : '<div class="agy-pop-head"><span>Models</span><button type="button" class="agy-code-btn" data-refresh-models="1">Sync</button></div>';
 
-    const agyModels = state.models.filter((m) => m.provider === 'antigravity' || m.provider === 'anthropic');
-    const googleModels = state.models.filter((m) => m.provider !== 'antigravity' && m.provider !== 'anthropic');
+    const itemsHtml = state.models.map((m) => {
+      const sel = m.id === state.selectedModel;
+      return (
+        '<button type="button" class="agy-pop-item' + (sel ? ' is-selected' : '') + '" data-model-id="' + escapeHtml(m.id) + '">' +
+          '<span class="agy-pop-main"><span class="agy-pop-title">' + escapeHtml(cleanModelLabel(m.label || m.id)) + '</span><span class="agy-pop-sub">' + escapeHtml(m.description || m.id) + '</span></span>' +
+          (sel ? '<span style="color:#ffffff">&#x2713;</span>' : '') +
+        '</button>'
+      );
+    }).join('');
 
-    function grp(title, list) {
-      if (list.length === 0) return '';
-      return '<div class="agy-pop-group">' + escapeHtml(title) + '</div>' +
-        list.map((m) => {
-          const sel = m.id === state.selectedModel;
-          const b = providerBadge(m.provider);
-          return (
-            '<button type="button" class="agy-pop-item' + (sel ? ' is-selected' : '') + '" data-model-id="' + escapeHtml(m.id) + '">' +
-              '<span class="agy-pop-main"><span class="agy-pop-title">' + escapeHtml(cleanModelLabel(m.label || m.id)) + '</span><span class="agy-pop-sub">' + escapeHtml(m.description || m.id) + '</span></span>' +
-              (sel ? '<span style="color:#60a5fa">&#x2713;</span>' : (b ? '<span class="agy-chip-badge ' + b.cls + '">' + escapeHtml(b.text) + '</span>' : '')) +
-            '</button>'
-          );
-        }).join('');
-    }
-
-    els.popover.innerHTML = effortBar + grp('Antigravity Models', agyModels) + grp('Gemini Models', googleModels);
+    els.popover.innerHTML = effortBar + itemsHtml;
     els.popover.classList.remove('is-hidden');
   }
 
@@ -2144,12 +2141,40 @@
         renderReviewBar();
         scanLocalhostPorts();
         refreshQuickHtmlFiles();
-        break;
+        flushStreamRender(true);
+        return;
       default:
         return;
     }
     const nearBottom = els.stream.scrollHeight - els.stream.scrollTop - els.stream.clientHeight < 100;
-    renderStream(nearBottom);
+    scheduleStreamRender(nearBottom);
+  }
+
+  function flushStreamRender(scrollToBottom) {
+    if (state.streamRafId) {
+      cancelAnimationFrame(state.streamRafId);
+      state.streamRafId = null;
+    }
+    state.streamLastRenderMs = performance.now();
+    renderStream(scrollToBottom);
+  }
+
+  function scheduleStreamRender(scrollToBottom) {
+    state.streamPendingScroll = state.streamPendingScroll || Boolean(scrollToBottom);
+    if (state.streamRafId) return;
+    const elapsed = performance.now() - state.streamLastRenderMs;
+    const delay = elapsed >= 65 ? 0 : (65 - elapsed);
+    const kick = () => {
+      state.streamRafId = requestAnimationFrame(() => {
+        state.streamRafId = null;
+        const doScroll = state.streamPendingScroll;
+        state.streamPendingScroll = false;
+        state.streamLastRenderMs = performance.now();
+        renderStream(doScroll);
+      });
+    };
+    if (delay > 0) window.setTimeout(kick, delay);
+    else kick();
   }
 
   function renderReviewBar() {
@@ -2686,7 +2711,7 @@
     }
 
     const sid = 'term-' + Date.now().toString(36);
-    state.termText = 'Antigravity Git Bash — git, bash, node, npm, python3, go, yaegi, agy ready.\n';
+    state.termText = 'Singularity Git Bash — git, bash, node, npm, python3, go, yaegi, agy ready.\n';
     els.termOutput.textContent = state.termText;
 
     try {
@@ -3172,6 +3197,12 @@
       ['Ripgrep (rg)', rt.rg]
     ];
 
+    const appVer = getInstalledAppVersion();
+    const upd = state.updateInfo;
+    const updateLabel = upd && upd.update_available
+      ? ('Download Update v' + upd.latest_version)
+      : ('Check Updates (v' + appVer + ')');
+
     els.modalRoot.querySelector('.agy-modal-body').innerHTML =
       '<div class="agy-usage-stack">' +
         '<div class="agy-usage-group">' +
@@ -3183,8 +3214,9 @@
           '</div>' +
         '</div>' +
         '<div class="agy-usage-group">' +
-          '<span class="agy-usage-group-title">DEVICE &amp; PERMISSIONS</span>' +
+          '<span class="agy-usage-group-title">SINGULARITY &amp; PERMISSIONS</span>' +
           '<div style="display:flex;flex-wrap:wrap;gap:8px">' +
+            '<button type="button" class="agy-mini-btn" id="agy-set-update">' + escapeHtml(updateLabel) + '</button>' +
             '<button type="button" class="agy-mini-btn" id="agy-set-storage">Grant All Files Access</button>' +
             '<button type="button" class="agy-mini-btn" id="agy-set-keybar">' + (state.keybarVisible ? 'Hide Hardware Keybar' : 'Show Hardware Keybar') + '</button>' +
             '<button type="button" class="agy-mini-btn" id="agy-set-usage">Open Models &amp; Quota</button>' +
@@ -3193,6 +3225,13 @@
         '</div>' +
       '</div>';
 
+    document.getElementById('agy-set-update').onclick = () => {
+      if (state.updateInfo && state.updateInfo.update_available) {
+        triggerAppUpdate();
+      } else {
+        checkForAppUpdates(true);
+      }
+    };
     document.getElementById('agy-set-storage').onclick = () => {
       if (window.AndroidHost && typeof window.AndroidHost.requestStorageAccess === 'function') window.AndroidHost.requestStorageAccess();
       else showToast('Izin storage hanya berlaku di Android.', false);
@@ -3203,6 +3242,73 @@
     };
     document.getElementById('agy-set-usage').onclick = () => openUsageModal(true);
     document.getElementById('agy-set-switch').onclick = () => switchGoogleAccount();
+  }
+
+  function getInstalledAppVersion() {
+    if (window.AndroidHost && typeof window.AndroidHost.getAppVersion === 'function') {
+      try {
+        const v = String(window.AndroidHost.getAppVersion() || '').trim();
+        if (v) return v;
+      } catch (_) {}
+    }
+    return (window.__CODEDROID_CONFIG__ && window.__CODEDROID_CONFIG__.version) || '1.0.0';
+  }
+
+  function getInstalledDeviceAbi() {
+    if (window.AndroidHost && typeof window.AndroidHost.getDeviceAbi === 'function') {
+      try {
+        const a = String(window.AndroidHost.getDeviceAbi() || '').trim();
+        if (a) return a;
+      } catch (_) {}
+    }
+    return 'arm64-v8a';
+  }
+
+  async function checkForAppUpdates(showFeedback) {
+    try {
+      const params = new URLSearchParams({
+        current_version: getInstalledAppVersion(),
+        abi: getInstalledDeviceAbi()
+      });
+      const resp = await apiFetch('/api/app/check-update?' + params.toString(), { method: 'GET' });
+      if (!resp.ok) return;
+      const data = await resp.json().catch(() => null);
+      if (!data || !data.ok) {
+        if (showFeedback) showToast('Tidak dapat mengecek update saat ini.', true);
+        return;
+      }
+      state.updateInfo = data;
+      const hasUpd = Boolean(data.update_available);
+      els.sbUpdateBtn.classList.toggle('is-hidden', !hasUpd);
+      els.sbUpdateDot.classList.toggle('is-hidden', !hasUpd);
+      if (hasUpd) {
+        els.sbUpdateText.textContent = 'Update Singularity';
+        els.sbUpdateVer.textContent = 'v' + (data.latest_version || data.tag_name || 'new');
+        if (showFeedback) showToast('Update tersedia: v' + (data.latest_version || data.tag_name), false);
+      } else if (showFeedback) {
+        showToast('Singularity sudah versi terbaru (v' + data.current_version + ').', false);
+      }
+    } catch (_) {
+      if (showFeedback) showToast('Gagal mengecek update.', true);
+    }
+  }
+
+  function triggerAppUpdate() {
+    const info = state.updateInfo;
+    if (!info) {
+      checkForAppUpdates(true);
+      return;
+    }
+    const targetUrl = info.apk_url || info.release_url;
+    if (!targetUrl) {
+      showToast('Link APK update belum tersedia.', true);
+      return;
+    }
+    if (window.AndroidHost && typeof window.AndroidHost.downloadAndInstallUpdate === 'function' && info.apk_url) {
+      window.AndroidHost.downloadAndInstallUpdate(info.apk_url, info.latest_version || 'latest');
+    } else {
+      openExternalUrl(targetUrl);
+    }
   }
 
   function toggleHardwareKeybar(next) {
@@ -3249,6 +3355,7 @@
     });
 
     els.sbUsage.addEventListener('click', () => openUsageModal(false));
+    els.sbUpdateBtn.addEventListener('click', triggerAppUpdate);
     els.btnUsageTop.addEventListener('click', () => openUsageModal(false));
     els.sbSettings.addEventListener('click', openSettingsModal);
 
@@ -3629,9 +3736,16 @@
     renderStream(false);
     refreshAuthStatus(false);
     scanLocalhostPorts();
+    window.setTimeout(() => checkForAppUpdates(false), 2200);
     window.setInterval(() => {
-      if (document.visibilityState === 'visible') scanLocalhostPorts();
-    }, PORT_POLL_MS);
+      if (document.visibilityState !== 'visible') return;
+      const now = Date.now();
+      const interval = (state.auxOpen && state.auxTab === 'preview') ? PORT_POLL_ACTIVE_MS : PORT_POLL_IDLE_MS;
+      if (now - state.lastPortPollMs >= interval) {
+        state.lastPortPollMs = now;
+        scanLocalhostPorts();
+      }
+    }, 2500);
   }
 
   if (document.readyState === 'loading') {

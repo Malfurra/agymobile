@@ -1,7 +1,10 @@
 package dev.codedroid
 
 import android.Manifest
+import android.accounts.AccountManager
 import android.annotation.SuppressLint
+import android.app.Activity
+import android.app.DownloadManager
 import android.content.ActivityNotFoundException
 import android.content.ComponentName
 import android.content.Context
@@ -20,6 +23,7 @@ import android.graphics.drawable.GradientDrawable
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.Environment
 import android.os.IBinder
 import android.util.Log
 import android.util.TypedValue
@@ -37,6 +41,7 @@ import android.webkit.WebViewClient
 import android.widget.Button
 import android.widget.FrameLayout
 import android.widget.HorizontalScrollView
+import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ProgressBar
 import android.widget.TextView
@@ -80,8 +85,30 @@ class MainActivity : AppCompatActivity() {
     private var loadedPort: Int = -1
     private var pageLoaded = false
     private var pendingAuthUri: Uri? = null
+    private var pendingGoogleAuthUrl: String? = null
     private var latestAuthStatusJson: String? = null
     private var lastBackPressMs: Long = 0L
+
+    private val googleAccountPickerLauncher =
+        registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
+            val targetUrl = pendingGoogleAuthUrl
+            pendingGoogleAuthUrl = null
+            if (targetUrl.isNullOrBlank()) return@registerForActivityResult
+            if (result.resultCode == Activity.RESULT_OK) {
+                val chosenEmail = result.data?.getStringExtra(AccountManager.KEY_ACCOUNT_NAME)
+                try {
+                    authManager.launchAuthSheet(this, targetUrl, loginHint = chosenEmail)
+                } catch (err: Exception) {
+                    Toast.makeText(
+                        this,
+                        err.message ?: "Unable to open Google sign-in",
+                        Toast.LENGTH_LONG
+                    ).show()
+                }
+            } else {
+                dispatchJs("window.__CODEDROID_BRIDGE__ && window.__CODEDROID_BRIDGE__.onAuthUpdated(null);")
+            }
+        }
 
     private val notificationPermissionLauncher =
         registerForActivityResult(ActivityResultContracts.RequestPermission()) { _ -> }
@@ -230,6 +257,9 @@ class MainActivity : AppCompatActivity() {
 
         webView = WebView(this).apply {
             setBackgroundColor(bgColor)
+            setLayerType(View.LAYER_TYPE_HARDWARE, null)
+            overScrollMode = View.OVER_SCROLL_NEVER
+            isVerticalScrollBarEnabled = false
             layoutParams = FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT,
                 FrameLayout.LayoutParams.MATCH_PARENT
@@ -267,6 +297,12 @@ class MainActivity : AppCompatActivity() {
                 FrameLayout.LayoutParams.MATCH_PARENT,
                 FrameLayout.LayoutParams.MATCH_PARENT
             )
+            addView(ImageView(this@MainActivity).apply {
+                setImageResource(R.drawable.ic_launcher_foreground)
+                layoutParams = LinearLayout.LayoutParams(dp(72), dp(72)).apply {
+                    bottomMargin = dp(8)
+                }
+            })
             addView(TextView(this@MainActivity).apply {
                 text = getString(R.string.app_name)
                 setTextColor(fgColor)
@@ -881,12 +917,37 @@ class MainActivity : AppCompatActivity() {
         fun launchAuthUrl(url: String) {
             runOnUiThread {
                 if (!isLoopbackEndpointUrl(webView.url)) return@runOnUiThread
+                val parsed = AuthManager.parseAllowedAuthUri(url)
+                val isGoogleOAuth = parsed != null &&
+                    parsed.host.equals("accounts.google.com", ignoreCase = true) &&
+                    (parsed.path?.contains("oauth2", ignoreCase = true) == true) &&
+                    parsed.getQueryParameter("login_hint").isNullOrBlank()
+
+                if (isGoogleOAuth) {
+                    try {
+                        val chooseIntent = AccountManager.newChooseAccountIntent(
+                            null,
+                            null,
+                            arrayOf("com.google"),
+                            null,
+                            null,
+                            null,
+                            null
+                        )
+                        pendingGoogleAuthUrl = url
+                        googleAccountPickerLauncher.launch(chooseIntent)
+                        return@runOnUiThread
+                    } catch (_: Exception) {
+                        pendingGoogleAuthUrl = null
+                    }
+                }
+
                 try {
-                    authManager.launchCustomTab(this@MainActivity, url)
+                    authManager.launchAuthSheet(this@MainActivity, url)
                 } catch (err: Exception) {
                     Toast.makeText(
                         this@MainActivity,
-                        err.message ?: "Unable to launch subscription sign-in browser",
+                        err.message ?: "Unable to launch Google sign-in",
                         Toast.LENGTH_LONG
                     ).show()
                 }
@@ -948,6 +1009,61 @@ class MainActivity : AppCompatActivity() {
             runOnUiThread {
                 if (!isLoopbackEndpointUrl(webView.url)) return@runOnUiThread
                 this@MainActivity.requestStorageAccess()
+            }
+        }
+
+        @JavascriptInterface
+        fun getAppVersion(): String {
+            return try {
+                val info = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    packageManager.getPackageInfo(packageName, PackageManager.PackageInfoFlags.of(0))
+                } else {
+                    @Suppress("DEPRECATION")
+                    packageManager.getPackageInfo(packageName, 0)
+                }
+                info.versionName ?: "1.0.0"
+            } catch (_: Exception) {
+                "1.0.0"
+            }
+        }
+
+        @JavascriptInterface
+        fun getDeviceAbi(): String {
+            return Build.SUPPORTED_ABIS.firstOrNull() ?: "arm64-v8a"
+        }
+
+        @JavascriptInterface
+        fun downloadAndInstallUpdate(apkUrl: String, version: String) {
+            runOnUiThread {
+                if (!isLoopbackEndpointUrl(webView.url)) return@runOnUiThread
+                val cleanUrl = apkUrl.trim()
+                if (!cleanUrl.startsWith("https://github.com/Malfurra/agymobile/releases/")) {
+                    Toast.makeText(this@MainActivity, "Blocked untrusted update URL", Toast.LENGTH_SHORT).show()
+                    return@runOnUiThread
+                }
+                val safeVer = version.replace(Regex("[^A-Za-z0-9._-]"), "")
+                val fileName = if (safeVer.isNotEmpty()) "Singularity-v$safeVer.apk" else "Singularity-latest.apk"
+                try {
+                    val dm = getSystemService(Context.DOWNLOAD_SERVICE) as DownloadManager
+                    val req = DownloadManager.Request(Uri.parse(cleanUrl))
+                        .setTitle("Singularity v$safeVer")
+                        .setDescription("Mengunduh pembaruan Singularity…")
+                        .setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
+                        .setMimeType("application/vnd.android.package-archive")
+                        .setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS, fileName)
+                    dm.enqueue(req)
+                    Toast.makeText(
+                        this@MainActivity,
+                        "Mengunduh $fileName — ketuk notifikasi setelah selesai untuk memasang.",
+                        Toast.LENGTH_LONG
+                    ).show()
+                } catch (_: Exception) {
+                    try {
+                        startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(cleanUrl)))
+                    } catch (err: Exception) {
+                        Toast.makeText(this@MainActivity, "Gagal membuka link update: ${err.message}", Toast.LENGTH_LONG).show()
+                    }
+                }
             }
         }
     }

@@ -40,6 +40,17 @@ const DEFAULT_DEV_PORTS: &[u16] = &[
     8080, 8081, 8888, 9000, 9090,
 ];
 
+const GITHUB_LATEST_RELEASE_URL: &str =
+    "https://api.github.com/repos/Malfurra/agymobile/releases/latest";
+
+static UPDATE_HTTP_CLIENT: Lazy<reqwest::Client> = Lazy::new(|| {
+    reqwest::Client::builder()
+        .timeout(Duration::from_secs(10))
+        .user_agent("Singularity-Android-Updater/1.0")
+        .build()
+        .expect("Failed to construct update checker HTTP client")
+});
+
 static LOCALHOST_PROXY_CLIENT: Lazy<reqwest::Client> = Lazy::new(|| {
     reqwest::Client::builder()
         .no_proxy()
@@ -82,6 +93,14 @@ struct GitCloneRequest {
     directory_name: Option<String>,
     #[serde(default)]
     parent_dir: Option<String>,
+}
+
+#[derive(Default, Deserialize)]
+struct UpdateCheckQuery {
+    #[serde(default)]
+    current_version: Option<String>,
+    #[serde(default)]
+    abi: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -145,6 +164,7 @@ pub fn build_router(state: &AppState) -> Router {
         .route("/api/preview/*path", get(serve_workspace_preview))
         .route("/api/localhost/ports", get(list_localhost_ports))
         .route("/api/system/runtimes", get(get_system_runtimes))
+        .route("/api/app/check-update", get(handle_check_update))
         .route("/api/git/clone", post(handle_git_clone))
         .route("/proxy/localhost/:port", any(proxy_localhost_root))
         .route("/proxy/localhost/:port/*path", any(proxy_localhost_subpath))
@@ -680,6 +700,155 @@ async fn get_system_runtimes(State(state): State<AppState>) -> Json<Value> {
             "rg": cfg.native_lib_dir.join("librg.so").is_file() || cfg.bin_dir.join("rg").exists()
         }
     }))
+}
+
+async fn handle_check_update(Query(query): Query<UpdateCheckQuery>) -> Json<Value> {
+    let current = query
+        .current_version
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(env!("CARGO_PKG_VERSION"));
+    let abi = query
+        .abi
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(if cfg!(target_arch = "x86_64") {
+            "x86_64"
+        } else {
+            "arm64-v8a"
+        });
+
+    let resp = match UPDATE_HTTP_CLIENT
+        .get(GITHUB_LATEST_RELEASE_URL)
+        .header(header::ACCEPT, "application/vnd.github+json")
+        .send()
+        .await
+    {
+        Ok(r) if r.status().is_success() => r,
+        Ok(r) => {
+            return Json(json!({
+                "ok": false,
+                "update_available": false,
+                "current_version": current,
+                "message": format!("GitHub API HTTP {}", r.status())
+            }));
+        }
+        Err(err) => {
+            return Json(json!({
+                "ok": false,
+                "update_available": false,
+                "current_version": current,
+                "message": err.to_string()
+            }));
+        }
+    };
+
+    let Ok(release) = resp.json::<Value>().await else {
+        return Json(json!({
+            "ok": false,
+            "update_available": false,
+            "current_version": current,
+            "message": "Invalid release JSON"
+        }));
+    };
+
+    let tag_name = release
+        .get("tag_name")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .trim()
+        .to_string();
+    let release_url = release
+        .get("html_url")
+        .and_then(|v| v.as_str())
+        .unwrap_or("https://github.com/Malfurra/agymobile/releases/latest")
+        .to_string();
+    let published_at = release
+        .get("published_at")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_string();
+
+    let want_x86 = abi.eq_ignore_ascii_case("x86_64") || abi.eq_ignore_ascii_case("x86");
+    let mut apk_url: Option<String> = None;
+    let mut apk_name: Option<String> = None;
+    let mut apk_size: Option<u64> = None;
+
+    if let Some(assets) = release.get("assets").and_then(|v| v.as_array()) {
+        for asset in assets {
+            let name = asset.get("name").and_then(|v| v.as_str()).unwrap_or("");
+            let lower = name.to_ascii_lowercase();
+            if !lower.ends_with(".apk") {
+                continue;
+            }
+            let matches_abi = if want_x86 {
+                lower.contains("x86_64") || lower.contains("bluestacks")
+            } else {
+                lower.contains("arm64")
+            };
+            if matches_abi {
+                apk_url = asset
+                    .get("browser_download_url")
+                    .and_then(|v| v.as_str())
+                    .map(ToOwned::to_owned);
+                apk_name = Some(name.to_string());
+                apk_size = asset.get("size").and_then(|v| v.as_u64());
+                break;
+            }
+        }
+    }
+
+    let update_available = is_newer_release_version(current, &tag_name);
+
+    Json(json!({
+        "ok": true,
+        "update_available": update_available,
+        "current_version": normalize_version_display(current),
+        "latest_version": normalize_version_display(&tag_name),
+        "tag_name": tag_name,
+        "release_url": release_url,
+        "apk_url": apk_url,
+        "apk_name": apk_name,
+        "apk_size_bytes": apk_size,
+        "published_at": published_at
+    }))
+}
+
+fn normalize_version_display(raw: &str) -> String {
+    let trimmed = raw.trim().trim_start_matches('v').trim_start_matches('V');
+    trimmed.split('-').next().unwrap_or(trimmed).to_string()
+}
+
+fn parse_version_tuple(raw: &str) -> Vec<u64> {
+    let core = normalize_version_display(raw);
+    core.split('.')
+        .filter_map(|part| {
+            let digits: String = part.chars().take_while(|c| c.is_ascii_digit()).collect();
+            (!digits.is_empty()).then(|| digits.parse::<u64>().ok()).flatten()
+        })
+        .collect()
+}
+
+fn is_newer_release_version(current: &str, latest_tag: &str) -> bool {
+    let cur = parse_version_tuple(current);
+    let lat = parse_version_tuple(latest_tag);
+    if lat.is_empty() {
+        return false;
+    }
+    let len = cur.len().max(lat.len());
+    for i in 0..len {
+        let a = cur.get(i).copied().unwrap_or(0);
+        let b = lat.get(i).copied().unwrap_or(0);
+        if b > a {
+            return true;
+        }
+        if b < a {
+            return false;
+        }
+    }
+    false
 }
 
 async fn handle_git_clone(
@@ -1347,5 +1516,9 @@ mod tests {
             rewrite_localhost_redirect("/login", 3000, "/proxy/localhost/3000"),
             "/proxy/localhost/3000/login"
         );
+        assert!(is_newer_release_version("1.0.6", "v1.0.7-abc1234"));
+        assert!(is_newer_release_version("0.1.0", "v1.0.1"));
+        assert!(!is_newer_release_version("1.0.7", "v1.0.7-abc1234"));
+        assert!(!is_newer_release_version("1.0.8", "v1.0.7"));
     }
 }

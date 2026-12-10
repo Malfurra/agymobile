@@ -1,12 +1,12 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="app_name">Antigravity</string>
-    <string name="engine_channel_name">Antigravity Core Engine</string>
-    <string name="engine_channel_desc">Keeps the local Antigravity runtime, PTY terminals, localhost preview, and agent runs active.</string>
-    <string name="engine_notif_title">Antigravity Engine Active</string>
-    <string name="engine_notif_starting">Starting local Antigravity runtime…</string>
-    <string name="engine_notif_running">Local Antigravity server listening on port %1$d</string>
+    <string name="app_name">Singularity</string>
+    <string name="engine_channel_name">Singularity Core Engine</string>
+    <string name="engine_channel_desc">Keeps the local Singularity agent runtime, PTY terminals, and localhost preview active.</string>
+    <string name="engine_notif_title">Singularity Engine Active</string>
+    <string name="engine_notif_starting">Starting Singularity runtime…</string>
+    <string name="engine_notif_running">Singularity local server on port %1$d</string>
     <string name="engine_notif_stop">Stop</string>
-    <string name="boot_status_default">Starting Antigravity…</string>
+    <string name="boot_status_default">Starting Singularity…</string>
     <string name="boot_retry">Retry</string>
 </resources>

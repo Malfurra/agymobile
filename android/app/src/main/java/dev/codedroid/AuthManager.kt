@@ -108,18 +108,38 @@ class AuthManager(context: Context) {
     }
 
     fun launchCustomTab(activity: Activity, rawUrl: String) {
-        val uri = parseAllowedAuthUri(rawUrl)
+        launchAuthSheet(activity, rawUrl, loginHint = null)
+    }
+
+    fun launchAuthSheet(activity: Activity, rawUrl: String, loginHint: String? = null) {
+        val parsed = parseAllowedAuthUri(rawUrl)
             ?: throw IllegalArgumentException("Blocked disallowed URL scheme for auth launch")
 
+        val uri = if (!loginHint.isNullOrBlank() &&
+            parsed.host.equals("accounts.google.com", ignoreCase = true) &&
+            parsed.getQueryParameter("login_hint").isNullOrBlank()
+        ) {
+            parsed.buildUpon().appendQueryParameter("login_hint", loginHint).build()
+        } else {
+            parsed
+        }
+
         val colorParams = CustomTabColorSchemeParams.Builder()
-            .setToolbarColor(Color.parseColor("#1E1E1E"))
-            .setNavigationBarColor(Color.parseColor("#252526"))
+            .setToolbarColor(Color.parseColor("#0D0D10"))
+            .setNavigationBarColor(Color.parseColor("#0D0D10"))
+            .setSecondaryToolbarColor(Color.parseColor("#141418"))
             .build()
 
+        val sheetHeightPx = (activity.resources.displayMetrics.heightPixels * 0.72f).toInt().coerceAtLeast(480)
         val customTabsIntent = CustomTabsIntent.Builder()
             .setDefaultColorSchemeParams(colorParams)
             .setColorScheme(CustomTabsIntent.COLOR_SCHEME_DARK)
+            .setInitialActivityHeightPx(sheetHeightPx, CustomTabsIntent.ACTIVITY_HEIGHT_ADJUSTABLE)
+            .setToolbarCornerRadiusDp(18)
+            .setUrlBarHidingEnabled(true)
             .setShowTitle(true)
+            .setBookmarksButtonEnabled(false)
+            .setDownloadButtonEnabled(false)
             .setShareState(CustomTabsIntent.SHARE_STATE_OFF)
             .build()
 

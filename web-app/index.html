@@ -4,7 +4,7 @@
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover" />
   <meta name="theme-color" content="#0d0d10" />
-  <title>Antigravity</title>
+  <title>Singularity</title>
   <link rel="stylesheet" href="/antigravity.css" />
 </head>
 <body>
@@ -17,7 +17,7 @@
       <div class="agy-sb-head">
         <div class="agy-brand">
           <span class="agy-brand-mark" id="agy-brand-mark"></span>
-          <span class="agy-brand-name">Antigravity</span>
+          <span class="agy-brand-name">Singularity</span>
         </div>
         <button type="button" class="agy-icon-btn" id="agy-sb-close" title="Close sidebar" aria-label="Close sidebar">&#x2715;</button>
       </div>
@@ -88,8 +88,16 @@
         <div id="agy-sb-threads" class="agy-sb-threads"></div>
       </div>
 
-      <!-- Pinned Sidebar Footer (1:1 Antigravity PC: Models & Quota + Settings) -->
+      <!-- Pinned Sidebar Footer (Models & Quota + Update + Settings) -->
       <div class="agy-sb-footer">
+        <button type="button" class="agy-update-btn is-hidden" id="agy-sb-update-btn">
+          <span class="agy-update-left">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
+            <span id="agy-sb-update-text">Update Available</span>
+          </span>
+          <span class="agy-update-ver" id="agy-sb-update-ver"></span>
+        </button>
+
         <button type="button" class="agy-quota-mini" id="agy-sb-usage">
           <div class="agy-quota-mini-top">
             <span class="agy-quota-mini-label">
@@ -119,6 +127,7 @@
         <div class="agy-topbar-left">
           <button type="button" class="agy-icon-btn" id="agy-btn-sidebar" title="Toggle Sidebar" aria-label="Toggle Sidebar">
             <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2"/><line x1="9" y1="4" x2="9" y2="20"/></svg>
+            <span class="agy-btn-badge is-white is-hidden" id="agy-sb-update-dot"></span>
           </button>
           <button type="button" class="agy-title-btn" id="agy-btn-thread-menu" title="Conversation">
             <span class="agy-title-text" id="agy-thread-title">New Conversation</span>
@@ -160,12 +169,12 @@
         <button type="button" class="agy-toast-close" id="agy-toast-close" aria-label="Close">&times;</button>
       </div>
 
-      <!-- Unauthenticated Sign-In Gate (1:1 Antigravity PC) -->
+      <!-- Unauthenticated Sign-In Gate -->
       <section class="agy-lock-screen" id="agy-lock-screen">
         <div class="agy-lock-card">
           <div class="agy-lock-logo" id="agy-lock-logo"></div>
-          <h1>Sign in to Antigravity</h1>
-          <p>Masuk dengan akun Google Anda — semua model, kuota langganan Pro/Ultra, dan agen berjalan langsung di perangkat Anda.</p>
+          <h1>Sign in to Singularity</h1>
+          <p>Masuk dengan akun Google Anda — pilih akun langsung di perangkat untuk menyinkronkan model, kuota Pro/Ultra, dan agen on-device.</p>
           <div class="agy-lock-error is-hidden" id="agy-lock-error"></div>
           <div class="agy-lock-actions">
             <button type="button" class="agy-google-btn" id="agy-btn-login">
@@ -401,7 +410,7 @@
           <button type="submit" class="agy-mini-btn">Send</button>
         </form>
         <div class="agy-run-fix-bar is-hidden" id="agy-run-fix-bar">
-          <button type="button" class="agy-fix-cta" id="agy-run-fix-btn">&#x2726; Perbaiki Error dengan Antigravity</button>
+          <button type="button" class="agy-fix-cta" id="agy-run-fix-btn">&#x2726; Perbaiki Error dengan Singularity</button>
         </div>
       </section>
     </aside>
