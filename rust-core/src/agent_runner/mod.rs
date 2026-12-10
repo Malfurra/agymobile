@@ -528,6 +528,7 @@ pub struct AgentRunner {
     auth: Arc<AuthManager>,
     runs: RwLock<HashMap<String, Arc<RunSession>>>,
     models_cache: Mutex<Option<CachedModels>>,
+    models_fetch_lock: Mutex<()>,
     preferences: RwLock<AgentPreferences>,
 }
 
@@ -539,12 +540,29 @@ impl AgentRunner {
             auth,
             runs: RwLock::new(HashMap::new()),
             models_cache: Mutex::new(None),
+            models_fetch_lock: Mutex::new(()),
             preferences: RwLock::new(preferences),
         }
     }
 
     pub async fn list_models(&self, force_refresh: bool) -> ModelsResponse {
         let prefs = self.preferences.read().await.clone();
+        if !force_refresh {
+            let cache = self.models_cache.lock().await;
+            if let Some(entry) = cache.as_ref() {
+                if entry.fetched_at.elapsed() < Duration::from_secs(MODELS_CACHE_TTL_SECS) {
+                    return ModelsResponse {
+                        models: entry.models.clone(),
+                        selected_model: prefs.selected_model,
+                        selected_effort: prefs.selected_effort,
+                        selected_mode: prefs.selected_mode,
+                        source: entry.source.clone(),
+                    };
+                }
+            }
+        }
+
+        let _fetch_guard = self.models_fetch_lock.lock().await;
         if !force_refresh {
             let cache = self.models_cache.lock().await;
             if let Some(entry) = cache.as_ref() {
@@ -1001,7 +1019,14 @@ impl AgentRunner {
             .env("TERM", "dumb")
             .kill_on_drop(true);
 
-        let pre_git_snapshot = capture_git_status(self.config.git_binary().as_deref(), &workspace_dir).await;
+        // Skip spawning `git status` entirely when the workspace has no `.git` repository,
+        // avoiding unnecessary subprocess latency before spawning `agy`.
+        let has_git = has_git_ancestor(&workspace_dir);
+        let pre_git_snapshot = if has_git {
+            capture_git_status(self.config.git_binary().as_deref(), &workspace_dir).await
+        } else {
+            None
+        };
 
         let child = match cmd.spawn() {
             Ok(child) => child,
@@ -1013,13 +1038,18 @@ impl AgentRunner {
             }
         };
 
-        let _ = self
-            .set_preferences(AgentPreferences {
+        // Persist preferences asynchronously so we return 202 Accepted without disk-sync delay.
+        {
+            let runner_prefs = Arc::clone(self);
+            let next_prefs = AgentPreferences {
                 selected_model: model.clone(),
                 selected_effort: effort,
                 selected_mode: mode,
-            })
-            .await;
+            };
+            tokio::spawn(async move {
+                let _ = runner_prefs.set_preferences(next_prefs).await;
+            });
+        }
 
         let (tx, _) = broadcast::channel(BROADCAST_CAPACITY);
         let (cancel_tx, cancel_rx) = oneshot::channel();
@@ -1729,11 +1759,7 @@ async fn pump_stream<R>(
         };
 
         let mut text = String::from_utf8_lossy(&buf[..read]).into_owned();
-        if stream_name == "stderr"
-            && (text.contains("logging before google.Init:")
-                || text.contains("server_zerog.go:")
-                || text.trim_start().starts_with("Initialized Android local timezone"))
-        {
+        if stream_name == "stderr" {
             let cleaned = crate::auth::clean_agy_error_text(&text);
             if cleaned.is_empty() {
                 continue;
@@ -2525,6 +2551,22 @@ fn parse_models_text(stdout: &str) -> Option<Vec<ModelInfo>> {
     } else {
         Some(collapse_model_variants(parsed))
     }
+}
+
+fn has_git_ancestor(dir: &Path) -> bool {
+    let mut cur = Some(dir);
+    let mut depth = 0usize;
+    while let Some(p) = cur {
+        if p.join(".git").exists() {
+            return true;
+        }
+        depth += 1;
+        if depth >= 8 {
+            break;
+        }
+        cur = p.parent();
+    }
+    false
 }
 
 fn strip_ansi_simple(input: &str) -> String {

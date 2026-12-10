@@ -129,7 +129,16 @@ class EngineService : Service() {
                         initialAuthStatusJson = authStatusJson
                     )
                     updateNotification(getString(R.string.engine_notif_running, endpoint.port))
-                    Log.i(TAG, "CodeDroid engine ready on ${endpoint.host}:${endpoint.port}")
+                    Log.i(TAG, "Singularity engine ready on ${endpoint.host}:${endpoint.port}")
+
+                    // Unpack heavy Go stdlib & npm archives silently in the background after UI is live.
+                    serviceScope.launch(Dispatchers.IO) {
+                        try {
+                            StorageHelper.ensureHeavyRuntimesExtracted(applicationContext, paths)
+                        } catch (err: Throwable) {
+                            Log.w(TAG, "Background runtime extraction warning: ${err.message}")
+                        }
+                    }
                 } catch (err: Throwable) {
                     val msg = err.message ?: err.javaClass.simpleName
                     Log.e(TAG, "Engine startup failed: $msg", err)

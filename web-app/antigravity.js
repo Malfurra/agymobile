@@ -143,6 +143,7 @@
     usageData: null,
     usageLoading: false,
     usageUpdatedAt: null,
+    usageInFlight: null,
     activeRunId: null,
     activeWs: null,
     activeLastSeq: 0,
@@ -327,18 +328,64 @@
     if (!text) return '';
     const lines = text.split(/\r?\n/);
     const kept = [];
+    let strippedNoise = false;
     for (let i = 0; i < lines.length; i++) {
       let line = lines[i].trim();
       if (!line) continue;
       if (line.includes('logging before google.Init:') || line.includes('server_zerog.go:')) {
+        strippedNoise = true;
         const errIdx = line.indexOf('Error:');
         if (errIdx >= 0) line = line.slice(errIdx);
-        else if (line.includes('Initialized Android local timezone')) continue;
+        else continue;
+      } else if (/^Initialized Android local timezone/i.test(line)) {
+        strippedNoise = true;
+        continue;
+      } else if (/^[IW]\d{4}\s+\d{2}:\d{2}:\d{2}\.\d+.*\.go:\d+\]/.test(line) && !/Error:|FATAL|panic:/i.test(line)) {
+        strippedNoise = true;
+        continue;
       }
       line = line.replace(/^Internal auth error:\s*/i, '').replace(/^Error:\s*/i, '').trim();
       if (line) kept.push(line);
     }
-    return kept.join('\n').trim() || text;
+    const joined = kept.join('\n').trim();
+    if (!joined) return strippedNoise ? '' : text;
+    return joined;
+  }
+
+  function formatResetTime(rawReset, compact) {
+    const raw = String(rawReset || '').trim();
+    if (!raw) return '';
+    const isoMatch = raw.match(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:?\d{2})/);
+    if (isoMatch) {
+      const target = new Date(isoMatch[0]);
+      if (!Number.isNaN(target.getTime())) {
+        const diffMs = target.getTime() - Date.now();
+        const pad = (n) => String(n).padStart(2, '0');
+        const months = ['Jan', 'Feb', 'Mar', 'Apr', 'Mei', 'Jun', 'Jul', 'Agu', 'Sep', 'Okt', 'Nov', 'Des'];
+        const localTime = pad(target.getHours()) + ':' + pad(target.getMinutes());
+        const localDate = target.getDate() + ' ' + months[target.getMonth()];
+        if (diffMs <= 60000) {
+          return compact ? ('sebentar lagi') : ('Reset sebentar lagi (' + localTime + ')');
+        }
+        const totalMins = Math.ceil(diffMs / 60000);
+        const days = Math.floor(totalMins / 1440);
+        const hours = Math.floor((totalMins % 1440) / 60);
+        const mins = totalMins % 60;
+        let rel = '';
+        if (days > 0) rel = hours > 0 ? (days + 'd ' + hours + 'h') : (days + 'd');
+        else if (hours > 0) rel = mins > 0 ? (hours + 'h ' + mins + 'm') : (hours + 'h');
+        else rel = mins + 'm';
+        if (compact) {
+          return days > 0 ? (rel + ' · ' + localDate) : (rel + ' · ' + localTime);
+        }
+        return days > 0
+          ? ('Resets in ' + rel + ' · ' + localDate + ', ' + localTime)
+          : ('Resets in ' + rel + ' · ' + localTime);
+      }
+    }
+    // Strip ugly mangled ISO fragments if any ever appear
+    if (/^\d{1,2}T\s*\d{2}Z$/i.test(raw)) return '';
+    return raw;
   }
 
   function extractVerifyUrlFromText(raw) {
@@ -1109,7 +1156,8 @@
       const clamped = Math.max(0, Math.min(100, minPct));
       els.sbQuotaFill.style.width = clamped + '%';
       els.sbQuotaFill.className = 'agy-quota-mini-fill' + (clamped <= 10 ? ' is-low' : (clamped < 30 ? ' is-warn' : ''));
-      els.sbQuotaSub.textContent = clamped.toFixed(0) + '% remaining' + (resetHint ? ' · ' + resetHint : '');
+      const fmtHint = formatResetTime(resetHint, true);
+      els.sbQuotaSub.textContent = clamped.toFixed(0) + '% remaining' + (fmtHint ? ' · ' + fmtHint : '');
     } else {
       els.sbQuotaFill.style.width = '100%';
       els.sbQuotaFill.className = 'agy-quota-mini-fill';
@@ -1203,14 +1251,12 @@
       }
       if (!wasAuthed) {
         state.syncedTierOnce = true;
-        refreshAuthStatus(true);
-        loadModels(true);
-        prefetchUsageQuietly();
+        loadModels(false);
+        prefetchUsageQuietly().then(() => refreshAuthStatus(false));
         showToast('Tersinkron dengan akun Google Anda.', false);
       } else if (!state.syncedTierOnce) {
         state.syncedTierOnce = true;
-        refreshAuthStatus(true);
-        prefetchUsageQuietly();
+        prefetchUsageQuietly().then(() => refreshAuthStatus(false));
       }
     }
     updateAuthUi();
@@ -1225,11 +1271,28 @@
     } catch (_) {}
   }
 
+  async function fetchUsageOnce(forceRefresh) {
+    if (!forceRefresh && state.usageInFlight) {
+      return state.usageInFlight;
+    }
+    const req = (async () => {
+      const resp = await apiFetch('/api/agent/usage' + (forceRefresh ? '?refresh=true' : ''), { method: 'GET' });
+      const data = await resp.json().catch(() => ({}));
+      return { ok: resp.ok, status: resp.status, data };
+    })();
+    state.usageInFlight = req;
+    try {
+      return await req;
+    } finally {
+      if (state.usageInFlight === req) state.usageInFlight = null;
+    }
+  }
+
   async function prefetchUsageQuietly() {
     try {
-      const resp = await apiFetch('/api/agent/usage', { method: 'GET' });
-      if (!resp.ok) return;
-      const data = await resp.json().catch(() => null);
+      const res = await fetchUsageOnce(false);
+      if (!res.ok) return;
+      const data = res.data;
       if (data && typeof data === 'object') {
         state.usageData = data;
         state.usageUpdatedAt = new Date();
@@ -1247,12 +1310,17 @@
       const data = await resp.json().catch(() => null);
       if (resp.ok && data) {
         applyAuthStatus(data);
-        await refreshAuthStatus(true);
+        await fetchUsageOnce(true).then((r) => {
+          if (r.ok && r.data && typeof r.data === 'object') {
+            state.usageData = r.data;
+            state.usageUpdatedAt = new Date();
+          }
+        });
+        await refreshAuthStatus(false);
         await loadModels(true);
-        await prefetchUsageQuietly();
         showToast('Akun, paket & kuota disinkronkan.', false);
       } else {
-        await refreshAuthStatus(true);
+        await refreshAuthStatus(false);
         if (data && data.message) showToast(data.message, true);
       }
     } catch (err) {
@@ -1423,25 +1491,26 @@
     closeAccountMenu();
     closePopover();
     if (!isWideViewport()) setSidebarOpen(false);
-    state.usageLoading = true;
+    const freshEnough = !forceRefresh && state.usageData && state.usageUpdatedAt && (Date.now() - state.usageUpdatedAt.getTime() < 60000);
+    state.usageLoading = !freshEnough;
     renderUsageModal(state.usageData, null, null);
+    if (freshEnough) return;
     try {
-      const resp = await apiFetch('/api/agent/usage' + (forceRefresh ? '?refresh=true' : ''), { method: 'GET' });
-      const data = await resp.json().catch(() => ({}));
+      const res = await fetchUsageOnce(Boolean(forceRefresh));
       state.usageLoading = false;
-      if (!resp.ok) {
-        renderUsageModal(null, data.message || ('Gagal mengambil kuota (HTTP ' + resp.status + ')'), data.verify_url || null);
+      if (!res.ok) {
+        renderUsageModal(state.usageData, (res.data && res.data.message) || ('Gagal mengambil kuota (HTTP ' + res.status + ')'), (res.data && res.data.verify_url) || null);
         refreshAuthStatus(false);
         return;
       }
-      state.usageData = data;
+      state.usageData = res.data;
       state.usageUpdatedAt = new Date();
-      renderUsageModal(data, null, null);
+      renderUsageModal(res.data, null, null);
       updateAuthUi();
       refreshAuthStatus(false);
     } catch (err) {
       state.usageLoading = false;
-      renderUsageModal(null, 'Gagal memuat Models & Quota: ' + err.message, null);
+      renderUsageModal(state.usageData, 'Gagal memuat Models & Quota: ' + err.message, null);
     }
   }
 
@@ -1473,10 +1542,16 @@
               : '';
             const windowsHtml = (grp.limits || []).map((lim) => {
               const hasPct = typeof lim.remaining_percent === 'number' && Number.isFinite(lim.remaining_percent);
-              const pct = hasPct ? Math.max(0, Math.min(100, lim.remaining_percent)) : 100;
-              const lvl = hasPct ? (pct <= 10 ? ' is-low' : (pct < 30 ? ' is-warn' : '')) : '';
-              const pctStr = lim.remaining_text || (hasPct ? pct.toFixed(2) + '%' : '100%');
-              const statusTxt = lim.status || (pct <= 0 ? 'Limit reached' : (pct <= 10 ? 'Critical low' : (pct < 30 ? 'Running low' : 'Quota available')));
+              const isDisabled = !hasPct && /disabled/i.test(String(lim.remaining_text || lim.status || ''));
+              const pct = hasPct ? Math.max(0, Math.min(100, lim.remaining_percent)) : (isDisabled ? 0 : 100);
+              const lvl = isDisabled ? '' : (hasPct ? (pct <= 10 ? ' is-low' : (pct < 30 ? ' is-warn' : '')) : '');
+              const pctStr = isDisabled ? 'Disabled' : (hasPct ? (Math.round(pct) + '%') : (lim.remaining_text || '100%'));
+              const statusTxt = isDisabled
+                ? 'Not active'
+                : (hasPct
+                    ? (pct <= 0 ? 'Limit reached' : (pct <= 10 ? 'Critical low' : (pct < 30 ? 'Running low' : 'Quota available')))
+                    : (lim.status || 'Quota available'));
+              const resetPretty = formatResetTime(lim.reset_text, false);
               return (
                 '<div class="agy-usage-window">' +
                   '<div class="agy-usage-win-top">' +
@@ -1486,7 +1561,7 @@
                   '<div class="agy-usage-bar-track"><div class="agy-usage-bar-fill' + lvl + '" style="width:' + pct + '%"></div></div>' +
                   '<div class="agy-usage-win-meta' + lvl + '">' +
                     '<span><span class="agy-usage-status-dot"></span>' + escapeHtml(statusTxt) + '</span>' +
-                    (lim.reset_text ? '<span class="agy-usage-reset">' + escapeHtml(lim.reset_text) + '</span>' : '') +
+                    (resetPretty ? '<span class="agy-usage-reset">' + escapeHtml(resetPretty) + '</span>' : '') +
                   '</div>' +
                 '</div>'
               );
@@ -1957,6 +2032,34 @@
     const chipLabels = state.attachments.map((a) => '@' + a.display_name);
     if (state.terminalOutput) chipLabels.push('@terminal');
 
+    const turn = {
+      runId: null,
+      prompt: promptText,
+      model: state.selectedModel,
+      effort: eff || null,
+      attachmentLabels: chipLabels,
+      status: 'running',
+      output: '',
+      stderr: '',
+      thinking: '',
+      tools: [],
+      files: [],
+      errors: [],
+      usage: null,
+      exitCode: null,
+      durationMs: null
+    };
+    const prevAttachments = state.attachments.slice();
+    const prevTerminal = state.terminalOutput;
+    state.turns.push(turn);
+    updateThreadTitle();
+    els.prompt.value = '';
+    autoSizeTextarea();
+    state.attachments = [];
+    state.terminalOutput = null;
+    renderChips();
+    renderStream(true);
+
     els.btnSend.disabled = true;
     try {
       const resp = await apiFetch('/api/agent/run', {
@@ -1966,48 +2069,42 @@
       });
       const data = await resp.json().catch(() => ({}));
       if (resp.status === 401) {
+        state.turns.pop();
+        els.prompt.value = promptText;
+        state.attachments = prevAttachments;
+        state.terminalOutput = prevTerminal;
+        renderChips();
+        renderStream(false);
         showToast(data.message || 'Sesi akun berakhir. Silakan login ulang.', true);
         await refreshAuthStatus(false);
         return;
       }
       if (!resp.ok) {
+        state.turns.pop();
+        els.prompt.value = promptText;
+        state.attachments = prevAttachments;
+        state.terminalOutput = prevTerminal;
+        renderChips();
+        renderStream(false);
         showToast(data.message || 'Gagal menjalankan agent.', true);
         updateSendButton();
         return;
       }
 
-      const turn = {
-        runId: data.run_id,
-        prompt: promptText,
-        model: data.model || state.selectedModel,
-        effort: eff || null,
-        attachmentLabels: chipLabels,
-        status: 'running',
-        output: '',
-        stderr: '',
-        thinking: '',
-        tools: [],
-        files: [],
-        errors: [],
-        usage: null,
-        exitCode: null,
-        durationMs: null
-      };
-      state.turns.push(turn);
-      updateThreadTitle();
-      els.prompt.value = '';
-      autoSizeTextarea();
-      state.attachments = [];
-      state.terminalOutput = null;
-      renderChips();
-      renderStream(true);
-
+      turn.runId = data.run_id;
+      if (data.model) turn.model = data.model;
       state.activeRunId = data.run_id;
       state.activeLastSeq = 0;
       state.wsReconnectCount = 0;
       updateSendButton();
       connectRunStream(data.run_id, turn);
     } catch (err) {
+      state.turns.pop();
+      els.prompt.value = promptText;
+      state.attachments = prevAttachments;
+      state.terminalOutput = prevTerminal;
+      renderChips();
+      renderStream(false);
       showToast('Error memulai agent: ' + err.message, true);
       updateSendButton();
     }
@@ -2354,7 +2451,8 @@
 
       const stderrTrim = cleanCliErrorText(turn.stderr || '');
       const stderrVerify = extractVerifyUrlFromText(stderrTrim);
-      const stderrHtml = stderrTrim && (turn.status !== 'completed' || !turn.output)
+      const showStderr = Boolean(stderrTrim) && (turn.status === 'failed' || turn.status === 'cancelled' || Boolean(stderrVerify) || (!turn.output && turn.status !== 'running'));
+      const stderrHtml = showStderr
         ? (stderrVerify || /eligibility check failed|not eligible/i.test(stderrTrim)
             ? renderErrorOrVerifyHtml(stderrTrim, stderrVerify)
             : '<pre class="agy-stderr">' + escapeHtml(stderrTrim) + '</pre>')
@@ -2427,10 +2525,33 @@
     }
     const activePort = state.previewTarget && state.previewTarget.kind === 'port' ? state.previewTarget.port : null;
     els.prevPortsList.innerHTML = ports.map((p) =>
-      '<button type="button" class="agy-port-chip' + (activePort === p.port ? ' is-active' : '') + '" data-select-port="' + p.port + '">' +
-        '<span class="agy-live-dot"></span>:' + p.port +
-      '</button>'
+      '<span class="agy-port-chip' + (activePort === p.port ? ' is-active' : '') + '">' +
+        '<button type="button" class="agy-port-open" data-select-port="' + p.port + '">' +
+          '<span class="agy-live-dot"></span>:' + p.port +
+        '</button>' +
+        '<button type="button" class="agy-port-stop" data-stop-port="' + p.port + '" title="Matikan server port ' + p.port + '" aria-label="Stop port ' + p.port + '">&#x2715;</button>' +
+      '</span>'
     ).join('');
+  }
+
+  async function stopLocalhostPort(port) {
+    const p = Number(port);
+    if (!Number.isFinite(p) || p < 1024) return;
+    try {
+      const resp = await apiFetch('/api/localhost/ports/' + p + '/stop', { method: 'POST' });
+      const data = await resp.json().catch(() => ({}));
+      state.hintedPorts.delete(p);
+      if (state.previewTarget && state.previewTarget.kind === 'port' && state.previewTarget.port === p) {
+        state.previewTarget = null;
+        els.prevIframe.src = 'about:blank';
+        els.prevIframe.classList.add('is-hidden');
+        els.prevEmpty.classList.remove('is-hidden');
+      }
+      await scanLocalhostPorts();
+      showToast(data.stopped ? ('Server :' + p + ' dimatikan.') : (data.message || ('Port :' + p + ' sudah tidak aktif.')), false);
+    } catch (err) {
+      showToast('Gagal mematikan :' + p + ': ' + err.message, true);
+    }
   }
 
   function openLocalhostPreview(port, subPath) {
@@ -3554,6 +3675,12 @@
     // Preview controls
     els.prevScanBtn.addEventListener('click', () => scanLocalhostPorts());
     els.prevPortsList.addEventListener('click', (e) => {
+      const stopBtn = e.target.closest('[data-stop-port]');
+      if (stopBtn) {
+        e.stopPropagation();
+        stopLocalhostPort(Number(stopBtn.getAttribute('data-stop-port')));
+        return;
+      }
       const chip = e.target.closest('[data-select-port]');
       if (chip) openLocalhostPreview(Number(chip.getAttribute('data-select-port')), '/');
     });

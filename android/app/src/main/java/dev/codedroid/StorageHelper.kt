@@ -11,6 +11,7 @@ import android.os.Environment
 import android.provider.Settings
 import androidx.core.content.ContextCompat
 import java.io.BufferedInputStream
+import java.io.BufferedOutputStream
 import java.io.File
 import java.io.FileOutputStream
 import java.io.IOException
@@ -31,7 +32,8 @@ object StorageHelper {
     private const val ASSET_AGY = "agy"
     private const val ASSET_RUNTIMES = "runtimes"
     private const val STAMP_FILE_NAME = ".codedroid-asset-stamp"
-    private const val COPY_BUFFER_BYTES = 32 * 1024
+    private const val HEAVY_STAMP_FILE_NAME = ".codedroid-heavy-runtimes-stamp"
+    private const val COPY_BUFFER_BYTES = 128 * 1024
     private const val DEFAULT_STALE_ATTACHMENT_AGE_MS = 24L * 60L * 60L * 1000L
 
     val legacyStoragePermissions: Array<String> =
@@ -109,20 +111,54 @@ object StorageHelper {
         val buffer = ByteArray(COPY_BUFFER_BYTES)
 
         if (hasAssetEntries(assets, ASSET_VSCODE_WEB) && !matchesStamp(paths.webRootDir, stamp)) {
-            onProgress("Extracting VS Code Web workbench…")
+            onProgress("Preparing Singularity UI…")
             extractAssetDirectory(assets, ASSET_VSCODE_WEB, paths.webRootDir, stamp, buffer)
         }
 
         if (hasAssetEntries(assets, ASSET_AGY) && !matchesStamp(paths.agyRuntimeDir, stamp)) {
-            onProgress("Preparing Antigravity CLI (agy) runtime…")
+            onProgress("Preparing certificates & core…")
             extractAssetDirectory(assets, ASSET_AGY, paths.agyRuntimeDir, stamp, buffer)
         }
 
         val runtimesDir = File(paths.prefixDir, "lib/runtimes")
         if (hasAssetEntries(assets, ASSET_RUNTIMES) && !matchesStamp(runtimesDir, stamp)) {
-            onProgress("Preparing Python, Go, npm & Git runtimes…")
-            extractBundledRuntimes(assets, paths.prefixDir, runtimesDir, stamp, buffer)
+            onProgress("Preparing core runtimes…")
+            extractFastRuntimes(assets, runtimesDir, stamp, buffer)
         }
+    }
+
+    /**
+     * Unpacks large multi-thousand-file stdlib zips (`go-stdlib.zip`, `npm.zip`)
+     * asynchronously AFTER the UI is already interactive so cold boot stays sub-second.
+     * Preserves `lib/go/bin` and `lib/go/pkg/tool` symlinks created by Rust bootstrap.
+     */
+    fun ensureHeavyRuntimesExtracted(context: Context, paths: SandboxPaths) {
+        val assets = context.assets
+        if (!hasAssetEntries(assets, ASSET_RUNTIMES)) return
+        val stamp = computeBuildStamp(context)
+        val runtimesDir = File(paths.prefixDir, "lib/runtimes")
+        if (!runtimesDir.exists()) runtimesDir.mkdirs()
+        if (matchesNamedStamp(runtimesDir, HEAVY_STAMP_FILE_NAME, stamp)) return
+
+        val children = assets.list(ASSET_RUNTIMES) ?: return
+        val buffer = ByteArray(COPY_BUFFER_BYTES)
+        for (child in children) {
+            val assetPath = "$ASSET_RUNTIMES/$child"
+            when (child) {
+                "go-stdlib.zip" -> {
+                    val goDir = File(paths.prefixDir, "lib/go")
+                    // Clean only stdlib source dirs so Rust's bin/ and pkg/tool/ symlinks stay intact.
+                    File(goDir, "src").deleteRecursively()
+                    File(goDir, "pkg/include").deleteRecursively()
+                    extractZipAsset(assets, assetPath, goDir, buffer, cleanDest = false)
+                }
+                "npm.zip" -> {
+                    val npmDir = File(paths.prefixDir, "lib/npm")
+                    extractZipAsset(assets, assetPath, npmDir, buffer, cleanDest = true)
+                }
+            }
+        }
+        File(runtimesDir, HEAVY_STAMP_FILE_NAME).writeText(stamp, Charsets.UTF_8)
     }
 
     fun clearStaleAttachments(
@@ -182,7 +218,11 @@ object StorageHelper {
     }
 
     private fun matchesStamp(dir: File, expected: String): Boolean {
-        val stampFile = File(dir, STAMP_FILE_NAME)
+        return matchesNamedStamp(dir, STAMP_FILE_NAME, expected)
+    }
+
+    private fun matchesNamedStamp(dir: File, fileName: String, expected: String): Boolean {
+        val stampFile = File(dir, fileName)
         if (!stampFile.isFile) return false
         return try {
             stampFile.readText(Charsets.UTF_8).trim() == expected
@@ -191,17 +231,13 @@ object StorageHelper {
         }
     }
 
-    private fun extractBundledRuntimes(
+    private fun extractFastRuntimes(
         assets: AssetManager,
-        prefixDir: File,
         runtimesDir: File,
         stamp: String,
         buffer: ByteArray
     ) {
-        if (runtimesDir.exists()) {
-            runtimesDir.deleteRecursively()
-        }
-        if (!runtimesDir.mkdirs() && !runtimesDir.isDirectory) {
+        if (!runtimesDir.exists() && !runtimesDir.mkdirs()) {
             throw IOException("Unable to create runtimes directory: ${runtimesDir.absolutePath}")
         }
 
@@ -209,27 +245,15 @@ object StorageHelper {
         val canonicalRuntimesPrefix = runtimesDir.canonicalPath + File.separator
 
         for (child in children) {
+            if (child == "go-stdlib.zip" || child == "npm.zip") continue
             val assetPath = "$ASSET_RUNTIMES/$child"
-            when (child) {
-                "go-stdlib.zip" -> {
-                    val goDir = File(prefixDir, "lib/go")
-                    extractZipAsset(assets, assetPath, goDir, buffer)
-                }
-                "npm.zip" -> {
-                    val npmDir = File(prefixDir, "lib/npm")
-                    extractZipAsset(assets, assetPath, npmDir, buffer)
-                }
-                else -> {
-                    // Keep python-stdlib.zip intact for fast zipimport + copy py-dynload.json directly
-                    copyAssetTree(
-                        assets = assets,
-                        assetPath = assetPath,
-                        destPath = File(runtimesDir, child),
-                        canonicalPrefix = canonicalRuntimesPrefix,
-                        buffer = buffer
-                    )
-                }
-            }
+            copyAssetTree(
+                assets = assets,
+                assetPath = assetPath,
+                destPath = File(runtimesDir, child),
+                canonicalPrefix = canonicalRuntimesPrefix,
+                buffer = buffer
+            )
         }
 
         File(runtimesDir, STAMP_FILE_NAME).writeText(stamp, Charsets.UTF_8)
@@ -239,9 +263,10 @@ object StorageHelper {
         assets: AssetManager,
         assetPath: String,
         destRoot: File,
-        buffer: ByteArray
+        buffer: ByteArray,
+        cleanDest: Boolean = true
     ) {
-        if (destRoot.exists()) {
+        if (cleanDest && destRoot.exists()) {
             destRoot.deleteRecursively()
         }
         if (!destRoot.mkdirs() && !destRoot.isDirectory) {
@@ -271,7 +296,7 @@ object StorageHelper {
                             throw IOException("Unable to create parent dir: ${parent.absolutePath}")
                         }
                     }
-                    FileOutputStream(target).use { fos ->
+                    BufferedOutputStream(FileOutputStream(target), COPY_BUFFER_BYTES).use { fos ->
                         while (true) {
                             val read = zis.read(buffer)
                             if (read <= 0) break

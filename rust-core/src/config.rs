@@ -1128,20 +1128,16 @@ impl EngineConfig {
         let npm_fn = {
             let npm_cli = self.npm_dir().join("bin/npm-cli.js");
             let npx_cli = self.npm_dir().join("bin/npx-cli.js");
-            let mut fns = String::new();
-            if npm_cli.is_file() {
-                fns.push_str(&format!(
-                    "npm() {{\n  node {} \"$@\"\n}}\n",
-                    shell_quote(&path_to_string(&npm_cli))
-                ));
+            if npm_cli.is_file() || self.node_binary().is_some() {
+                format!(
+                    "npm() {{\n  if [ -f {npm} ]; then node {npm} \"$@\"; else echo 'Preparing npm runtime, try again in a moment...' >&2; return 1; fi\n}}\n\
+                     npx() {{\n  if [ -f {npx} ]; then node {npx} \"$@\"; else echo 'Preparing npx runtime, try again in a moment...' >&2; return 1; fi\n}}\n",
+                    npm = shell_quote(&path_to_string(&npm_cli)),
+                    npx = shell_quote(&path_to_string(&npx_cli)),
+                )
+            } else {
+                String::new()
             }
-            if npx_cli.is_file() {
-                fns.push_str(&format!(
-                    "npx() {{\n  node {} \"$@\"\n}}\n",
-                    shell_quote(&path_to_string(&npx_cli))
-                ));
-            }
-            fns
         };
         let agy_fn = match mode {
             AgyRuntimeMode::NativeBinary { .. } => String::new(),

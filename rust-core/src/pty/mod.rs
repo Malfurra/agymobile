@@ -223,7 +223,7 @@ impl PtySession {
         if data.is_empty() {
             return Ok(());
         }
-        self.backend.write(data).await
+        self.backend.write(&self.shared, data).await
     }
 
     pub fn resize(&self, cols: u16, rows: u16) -> Result<(u16, u16), PtyError> {
@@ -505,7 +505,7 @@ mod platform {
     }
 
     impl PlatformPty {
-        pub(super) async fn write(&self, data: Vec<u8>) -> Result<(), PtyError> {
+        pub(super) async fn write(&self, shared: &SharedState, data: Vec<u8>) -> Result<(), PtyError> {
             match self {
                 Self::Pty { writer, .. } => {
                     let writer_arc = Arc::clone(writer);
@@ -527,6 +527,12 @@ mod platform {
                     .map_err(|e| PtyError::Io(format!("PTY write task failed: {e}")))?
                 }
                 Self::Pipe { stdin_writer } => {
+                    // In pipe fallback mode there is no kernel TTY line discipline to turn
+                    // Ctrl+C (0x03) into SIGINT; intercept it and signal child processes directly.
+                    if data == [0x03] {
+                        let _ = self.send_signal(shared, "SIGINT");
+                        return Ok(());
+                    }
                     let writer_arc = Arc::clone(stdin_writer);
                     let mut guard = writer_arc.lock().await;
                     let Some(stdin) = guard.as_mut() else {
@@ -584,9 +590,50 @@ mod platform {
             if pid <= 0 {
                 return Err(PtyError::SessionClosed);
             }
-            // SAFETY: `pid` is the active session leader created via `setsid()`.
-            unsafe {
-                libc::kill(-(pid as libc::pid_t), sig);
+            match self {
+                Self::Pty { master_ctl, .. } => {
+                    // Signal the actual foreground process group (e.g. `python3 -m http.server`)
+                    // rather than only the shell's own process group.
+                    let fg_pgid = master_ctl
+                        .lock()
+                        .ok()
+                        .and_then(|g| g.as_ref().map(|fd| unsafe { libc::tcgetpgrp(fd.as_raw_fd()) }))
+                        .filter(|&pgid| pgid > 0);
+                    if let Some(pgid) = fg_pgid {
+                        unsafe {
+                            libc::kill(-pgid, sig);
+                        }
+                    } else {
+                        unsafe {
+                            libc::kill(-(pid as libc::pid_t), sig);
+                        }
+                    }
+                    // Also send signal to any direct/nested children if SIGINT didn't reach a
+                    // process that created its own pgid.
+                    if sig == libc::SIGINT {
+                        let descendants = collect_descendant_pids(pid);
+                        for child_pid in descendants {
+                            unsafe {
+                                libc::kill(child_pid as libc::pid_t, sig);
+                            }
+                        }
+                    }
+                }
+                Self::Pipe { .. } => {
+                    // In pipe mode, signal child processes first so the interactive shell survives Ctrl+C.
+                    let descendants = collect_descendant_pids(pid);
+                    if !descendants.is_empty() && sig == libc::SIGINT {
+                        for child_pid in descendants {
+                            unsafe {
+                                libc::kill(child_pid as libc::pid_t, sig);
+                            }
+                        }
+                    } else {
+                        unsafe {
+                            libc::kill(-(pid as libc::pid_t), sig);
+                        }
+                    }
+                }
             }
             Ok(())
         }
@@ -887,6 +934,51 @@ mod platform {
         ))
     }
 
+    fn collect_descendant_pids(root_pid: i32) -> Vec<i32> {
+        let mut children_by_ppid: std::collections::HashMap<i32, Vec<i32>> =
+            std::collections::HashMap::new();
+        let Ok(entries) = std::fs::read_dir("/proc") else {
+            return Vec::new();
+        };
+        for entry in entries.flatten() {
+            let Ok(name) = entry.file_name().into_string() else {
+                continue;
+            };
+            let Ok(pid) = name.parse::<i32>() else {
+                continue;
+            };
+            let Ok(stat) = std::fs::read_to_string(entry.path().join("stat")) else {
+                continue;
+            };
+            let Some(rparen) = stat.rfind(')') else {
+                continue;
+            };
+            let after = stat[rparen + 1..].trim();
+            let mut fields = after.split_whitespace();
+            let _state = fields.next();
+            if let Some(ppid_str) = fields.next() {
+                if let Ok(ppid) = ppid_str.parse::<i32>() {
+                    children_by_ppid.entry(ppid).or_default().push(pid);
+                }
+            }
+        }
+        let mut result = Vec::new();
+        let mut stack = vec![root_pid];
+        let mut seen = std::collections::HashSet::new();
+        seen.insert(root_pid);
+        while let Some(cur) = stack.pop() {
+            if let Some(kids) = children_by_ppid.get(&cur) {
+                for &kid in kids {
+                    if seen.insert(kid) {
+                        result.push(kid);
+                        stack.push(kid);
+                    }
+                }
+            }
+        }
+        result
+    }
+
     fn resolve_unix_shell(
         config: &EngineConfig,
         command: Option<&str>,
@@ -955,7 +1047,7 @@ mod platform {
     }
 
     impl PlatformPty {
-        pub(super) async fn write(&self, data: Vec<u8>) -> Result<(), PtyError> {
+        pub(super) async fn write(&self, _shared: &SharedState, data: Vec<u8>) -> Result<(), PtyError> {
             let sender = self.stdin_tx.lock().await.clone();
             let Some(tx) = sender else {
                 return Err(PtyError::SessionClosed);

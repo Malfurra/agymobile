@@ -163,6 +163,7 @@ pub fn build_router(state: &AppState) -> Router {
         .route("/ws/vscode", get(upgrade_vscode_ws))
         .route("/api/preview/*path", get(serve_workspace_preview))
         .route("/api/localhost/ports", get(list_localhost_ports))
+        .route("/api/localhost/ports/:port/stop", post(stop_localhost_port))
         .route("/api/system/runtimes", get(get_system_runtimes))
         .route("/api/app/check-update", get(handle_check_update))
         .route("/api/git/clone", post(handle_git_clone))
@@ -409,7 +410,7 @@ async fn list_localhost_ports(
         }
     }
 
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "android"))]
     for proc_file in ["/proc/net/tcp", "/proc/net/tcp6"] {
         if let Ok(content) = fs::read_to_string(proc_file) {
             for port in parse_proc_net_listening_ports(&content) {
@@ -451,7 +452,132 @@ async fn list_localhost_ports(
     Json(json!({ "ports": active }))
 }
 
-#[cfg(any(target_os = "linux", test))]
+async fn stop_localhost_port(
+    State(state): State<AppState>,
+    AxumPath(port): AxumPath<u16>,
+) -> Response {
+    let self_port = state.config.bound_port();
+    let proxy_port = state.config.proxy_port();
+    if port < 1024 || port == self_port || (proxy_port > 0 && port == proxy_port) {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "stopped": false, "message": format!("Port {port} cannot be stopped") })),
+        )
+            .into_response();
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    {
+        let pids = find_listening_pids_for_port(port);
+        if pids.is_empty() {
+            return (
+                StatusCode::OK,
+                Json(json!({
+                    "stopped": false,
+                    "port": port,
+                    "pids": [],
+                    "message": format!("Tidak ditemukan proses aplikasi pada port {port}")
+                })),
+            )
+                .into_response();
+        }
+        for &pid in &pids {
+            unsafe {
+                libc::kill(pid as libc::pid_t, libc::SIGTERM);
+            }
+        }
+        time::sleep(Duration::from_millis(250)).await;
+        for &pid in &pids {
+            unsafe {
+                if libc::kill(pid as libc::pid_t, 0) == 0 {
+                    libc::kill(pid as libc::pid_t, libc::SIGKILL);
+                }
+            }
+        }
+        return (
+            StatusCode::OK,
+            Json(json!({ "stopped": true, "port": port, "pids": pids })),
+        )
+            .into_response();
+    }
+
+    #[cfg(not(any(target_os = "linux", target_os = "android")))]
+    {
+        (
+            StatusCode::OK,
+            Json(json!({ "stopped": false, "port": port, "pids": [], "message": "Unsupported host OS" })),
+        )
+            .into_response()
+    }
+}
+
+#[cfg(any(target_os = "linux", target_os = "android", test))]
+fn parse_proc_net_inodes_for_port(content: &str, target_port: u16) -> Vec<String> {
+    let mut inodes = Vec::new();
+    for line in content.lines().skip(1) {
+        let cols: Vec<&str> = line.split_whitespace().collect();
+        if cols.len() < 10 || cols[3] != "0A" {
+            continue;
+        }
+        let Some((_, port_hex)) = cols[1].split_once(':') else {
+            continue;
+        };
+        if u16::from_str_radix(port_hex, 16).ok() == Some(target_port) {
+            let inode = cols[9].trim();
+            if !inode.is_empty() && inode != "0" {
+                inodes.push(format!("socket:[{inode}]"));
+            }
+        }
+    }
+    inodes
+}
+
+#[cfg(any(target_os = "linux", target_os = "android"))]
+fn find_listening_pids_for_port(target_port: u16) -> Vec<i32> {
+    let mut target_sockets = std::collections::HashSet::new();
+    for proc_file in ["/proc/net/tcp", "/proc/net/tcp6"] {
+        if let Ok(content) = fs::read_to_string(proc_file) {
+            for sock in parse_proc_net_inodes_for_port(&content, target_port) {
+                target_sockets.insert(sock);
+            }
+        }
+    }
+    if target_sockets.is_empty() {
+        return Vec::new();
+    }
+    let self_pid = std::process::id() as i32;
+    let mut matched = Vec::new();
+    let Ok(entries) = fs::read_dir("/proc") else {
+        return matched;
+    };
+    for entry in entries.flatten() {
+        let Ok(name) = entry.file_name().into_string() else {
+            continue;
+        };
+        let Ok(pid) = name.parse::<i32>() else {
+            continue;
+        };
+        if pid <= 1 || pid == self_pid {
+            continue;
+        }
+        let Ok(fds) = fs::read_dir(entry.path().join("fd")) else {
+            continue;
+        };
+        for fd in fds.flatten() {
+            if let Ok(link) = fs::read_link(fd.path()) {
+                if let Some(s) = link.to_str() {
+                    if target_sockets.contains(s) {
+                        matched.push(pid);
+                        break;
+                    }
+                }
+            }
+        }
+    }
+    matched
+}
+
+#[cfg(any(target_os = "linux", target_os = "android", test))]
 fn parse_proc_net_listening_ports(content: &str) -> Vec<u16> {
     let mut ports = Vec::new();
     for line in content.lines().skip(1) {
@@ -1501,12 +1627,14 @@ mod tests {
 
     #[test]
     fn parses_proc_net_tcp_listening_ports_and_rewrites_proxy_redirects() {
-        let sample = "  sl  local_address rem_address   st tx_queue rx_queue\n\
-                       0: 0100007F:1435 00000000:0000 0A 00000000:00000000\n\
-                       1: 00000000:0BB8 00000000:0000 0A 00000000:00000000\n\
-                       2: 0100007F:1F40 0100007F:C000 01 00000000:00000000\n";
+        let sample = "  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode\n\
+                       0: 0100007F:1435 00000000:0000 0A 00000000:00000000 00:00000000 00000000 10200 0 99123\n\
+                       1: 00000000:0BB8 00000000:0000 0A 00000000:00000000 00:00000000 00000000 10200 0 99456\n\
+                       2: 0100007F:1F40 0100007F:C000 01 00000000:00000000 00:00000000 00000000 10200 0 99789\n";
         let ports = parse_proc_net_listening_ports(sample);
         assert_eq!(ports, vec![5173, 3000]);
+        assert_eq!(parse_proc_net_inodes_for_port(sample, 5173), vec!["socket:[99123]"]);
+        assert!(parse_proc_net_inodes_for_port(sample, 8000).is_empty());
 
         assert_eq!(
             rewrite_localhost_redirect("http://localhost:5173/dashboard", 5173, "/proxy/localhost/5173"),

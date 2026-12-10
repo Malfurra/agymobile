@@ -480,6 +480,7 @@ pub struct AuthManager {
     cli_login_child: Mutex<Option<Child>>,
     native_login_task: Mutex<Option<JoinHandle<()>>>,
     usage_cache: Mutex<Option<(UsageReport, Instant)>>,
+    usage_fetch_lock: Mutex<()>,
     logout_tx: watch::Sender<u64>,
 }
 
@@ -530,6 +531,7 @@ impl AuthManager {
             cli_login_child: Mutex::new(None),
             native_login_task: Mutex::new(None),
             usage_cache: Mutex::new(None),
+            usage_fetch_lock: Mutex::new(()),
             logout_tx,
         })
     }
@@ -1816,10 +1818,11 @@ impl AuthManager {
     }
 
     pub async fn fetch_usage_report(&self, force_refresh: bool) -> Result<UsageReport, AuthError> {
+        const USAGE_CACHE_TTL_SECS: u64 = 90;
         if !force_refresh {
             let cache = self.usage_cache.lock().await;
             if let Some((report, fetched_at)) = cache.as_ref() {
-                if fetched_at.elapsed() < Duration::from_secs(30) {
+                if fetched_at.elapsed() < Duration::from_secs(USAGE_CACHE_TTL_SECS) {
                     return Ok(report.clone());
                 }
             }
@@ -1827,9 +1830,28 @@ impl AuthManager {
 
         let _ = self.ensure_valid_session().await?;
 
-        // Refresh Google profile (email, name, profile picture) before querying usage
-        // so real avatar & identity stay synced even if usage returns an eligibility challenge.
-        self.sync_google_profile().await;
+        // Single-flight lock prevents concurrent boot/modal calls from spawning
+        // multiple 235 MB `libagy.so usage` processes at the same time on Android.
+        let _usage_guard = self.usage_fetch_lock.lock().await;
+        if !force_refresh {
+            let cache = self.usage_cache.lock().await;
+            if let Some((report, fetched_at)) = cache.as_ref() {
+                if fetched_at.elapsed() < Duration::from_secs(USAGE_CACHE_TTL_SECS) {
+                    return Ok(report.clone());
+                }
+            }
+        }
+
+        // Only query Google profile network endpoint when email or avatar is still missing.
+        let needs_profile_sync = {
+            let guard = self.state.read().await;
+            guard.credentials.as_ref().is_some_and(|c| {
+                c.email.is_none() || c.avatar_url.is_none()
+            })
+        };
+        if needs_profile_sync {
+            self.sync_google_profile().await;
+        }
 
         if !self.config.is_native_agy() {
             let guard = self.state.read().await;
@@ -1847,13 +1869,9 @@ impl AuthManager {
         let json_out = self.run_native_usage_cmd(&["usage", "--json"]).await?;
         let mut report = parse_usage_report(&json_out);
 
-        // If JSON returned minimal info or no plan/groups, also run plain-text `agy usage`
-        // (which prints the full Models & Quota report including Account, Your Plan, and quota windows).
-        if report.groups.is_empty()
-            || report.account.is_none()
-            || report.plan.is_none()
-            || report.raw_text.is_none()
-        {
+        // Only run a second plain-text `agy usage` if structured JSON produced zero quota groups.
+        // Running a single `agy usage --json` cuts mobile fetch latency in half.
+        if report.groups.is_empty() {
             if let Ok(text_out) = self.run_native_usage_cmd(&["usage"]).await {
                 let text_report = parse_usage_report(&text_out);
                 merge_usage_reports(&mut report, text_report);
@@ -1861,14 +1879,16 @@ impl AuthManager {
         }
 
         self.apply_usage_report_to_session(&report).await;
-        if report.plan.is_none() {
-            report.plan = self
-                .state
-                .read()
-                .await
-                .credentials
-                .as_ref()
-                .and_then(|c| c.subscription_tier.clone());
+        {
+            let guard = self.state.read().await;
+            if let Some(creds) = guard.credentials.as_ref() {
+                if report.account.is_none() {
+                    report.account = creds.email.clone();
+                }
+                if report.plan.is_none() {
+                    report.plan = creds.subscription_tier.clone();
+                }
+            }
         }
         *self.usage_cache.lock().await = Some((report.clone(), Instant::now()));
         Ok(report)
@@ -1994,19 +2014,9 @@ impl AuthManager {
         // appear immediately even when account eligibility verification is pending.
         self.sync_google_profile().await;
 
-        let json_out = match self.run_native_usage_cmd(&["usage", "--json"]).await {
-            Ok(out) => out,
-            Err(_) => return,
-        };
-        let mut report = parse_usage_report(&json_out);
-        if report.groups.is_empty() || report.account.is_none() || report.plan.is_none() {
-            if let Ok(text_out) = self.run_native_usage_cmd(&["usage"]).await {
-                let text_report = parse_usage_report(&text_out);
-                merge_usage_reports(&mut report, text_report);
-            }
-        }
-        self.apply_usage_report_to_session(&report).await;
-        *self.usage_cache.lock().await = Some((report, Instant::now()));
+        // Reuse single-flight cached `fetch_usage_report(false)` instead of spawning
+        // duplicate `libagy.so usage` subprocesses.
+        let _ = self.fetch_usage_report(false).await;
     }
 
     pub async fn sync_google_profile(&self) {
@@ -2961,18 +2971,23 @@ pub fn parse_usage_report(stdout_text: &str) -> UsageReport {
     }
 
     if let Ok(val) = serde_json::from_str::<serde_json::Value>(&clean_raw) {
-        // Case 1: Headless JSON envelope `{ "status": "SUCCESS", "response": "..." }`
+        let mut from_json = parse_usage_json_value(&val, fetched_at_epoch);
+        // Case 1: Headless JSON envelope `{ "status": "SUCCESS", "response": "...", "command": { "data": { "groups": [...] } } }`
         if let Some(resp_text) = val
             .get("response")
             .and_then(|v| v.as_str())
             .filter(|s| !s.trim().is_empty())
         {
-            let mut from_text = parse_usage_plain_text(resp_text, fetched_at_epoch);
-            let from_json = parse_usage_json_value(&val, fetched_at_epoch);
-            merge_usage_reports(&mut from_text, from_json);
-            return from_text;
+            if from_json.groups.is_empty() {
+                let mut from_text = parse_usage_plain_text(resp_text, fetched_at_epoch);
+                merge_usage_reports(&mut from_text, from_json);
+                return from_text;
+            }
+            // Structured `command.data.groups` succeeded — still pull account/plan/raw_text from response text if needed.
+            let from_text = parse_usage_plain_text(resp_text, fetched_at_epoch);
+            merge_usage_reports(&mut from_json, from_text);
         }
-        return parse_usage_json_value(&val, fetched_at_epoch);
+        return from_json;
     }
 
     parse_usage_plain_text(&clean_raw, fetched_at_epoch)
@@ -3036,7 +3051,8 @@ fn parse_usage_json_value(val: &serde_json::Value, fetched_at_epoch: u64) -> Usa
         .and_then(extract_credit_val);
 
     let quota_root = val
-        .get("quota")
+        .pointer("/command/data")
+        .or_else(|| val.get("quota"))
         .or_else(|| val.get("quota_summary"))
         .or_else(|| val.get("quotaSummary"))
         .or_else(|| val.get("data"))
@@ -3092,7 +3108,17 @@ fn parse_usage_json_value(val: &serde_json::Value, fetched_at_epoch: u64) -> Usa
                         .join(", ")
                 })
                 .filter(|s| !s.is_empty())
-                .or_else(|| string_field(item, &["models_in_group", "description", "subtitle"]));
+                .or_else(|| {
+                    string_field(item, &["models_in_group", "description", "subtitle"]).map(|s| {
+                        let trimmed = s.trim();
+                        if trimmed.to_ascii_lowercase().starts_with("models within this group:") {
+                            trimmed.split_once(':').map(|(_, r)| r.trim().to_string()).unwrap_or_else(|| trimmed.to_string())
+                        } else {
+                            trimmed.to_string()
+                        }
+                    })
+                })
+                .filter(|s| !s.is_empty());
 
             if let Some(sub_limits) = item
                 .get("buckets")
@@ -3212,14 +3238,29 @@ fn parse_limit_json_item(
             .map(format_duration_compact)
     });
 
-    if remaining_percent.is_none() && remaining_text.is_none() && reset_text.is_none() {
+    let is_disabled = item
+        .get("disabled")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false)
+        || item
+            .get("status")
+            .and_then(|v| v.as_str())
+            .is_some_and(|s| s.eq_ignore_ascii_case("disabled"));
+
+    if remaining_percent.is_none() && remaining_text.is_none() && reset_text.is_none() && !is_disabled {
         return None;
     }
 
-    let status = string_field(item, &["status", "message"]).unwrap_or_else(|| match remaining_percent {
-        Some(p) if p <= 0.0 => "Quota exhausted".to_string(),
-        Some(p) if p < 20.0 => "Low quota".to_string(),
-        _ => "Quota available".to_string(),
+    let status = string_field(item, &["status", "message", "description"]).unwrap_or_else(|| {
+        if is_disabled {
+            "Disabled".to_string()
+        } else {
+            match remaining_percent {
+                Some(p) if p <= 0.0 => "Quota exhausted".to_string(),
+                Some(p) if p < 20.0 => "Low quota".to_string(),
+                _ => "Quota available".to_string(),
+            }
+        }
     });
 
     Some(UsageLimitItem {
@@ -3326,6 +3367,54 @@ fn parse_usage_plain_text(raw: &str, fetched_at_epoch: u64) -> UsageReport {
                 }
             }
             continue;
+        }
+
+        // Inline TSV row from `agy usage`: "Gemini Models\tWeekly Limit Remaining\t38%\t2026-12-13T05:51:38Z"
+        if line.contains('\t') {
+            let cols: Vec<&str> = line.split('\t').map(str::trim).collect();
+            if cols.len() >= 3 && !cols[0].is_empty() && !cols[1].is_empty() {
+                let grp_name = cols[0].to_string();
+                let lim_label = cols[1].to_string();
+                let val_col = cols[2];
+                let pct = extract_percent_from_str(val_col);
+                let is_disabled = val_col.eq_ignore_ascii_case("disabled");
+                if pct.is_some() || is_disabled {
+                    let reset_text = cols
+                        .get(3)
+                        .copied()
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(ToOwned::to_owned);
+                    let item = UsageLimitItem {
+                        label: lim_label,
+                        remaining_percent: pct,
+                        remaining_text: pct
+                            .map(|p| format!("{p:.0}%"))
+                            .or_else(|| is_disabled.then(|| "Disabled".to_string())),
+                        reset_text,
+                        status: if is_disabled {
+                            "Disabled".to_string()
+                        } else if pct.is_some_and(|p| p <= 0.0) {
+                            "Quota exhausted".to_string()
+                        } else {
+                            "Quota available".to_string()
+                        },
+                    };
+                    if let Some(existing) = groups
+                        .iter_mut()
+                        .find(|g| g.title.eq_ignore_ascii_case(&grp_name))
+                    {
+                        existing.limits.push(item);
+                    } else {
+                        groups.push(UsageGroup {
+                            title: grp_name,
+                            models_subtitle: None,
+                            limits: vec![item],
+                        });
+                    }
+                    continue;
+                }
+            }
         }
 
         // Table-style single row: "Gemini Models | Weekly | 100% | Resets ..." or multi-space columns
@@ -3489,9 +3578,37 @@ fn extract_reset_clause(line: &str) -> Option<String> {
     (!slice.is_empty()).then(|| slice.to_string())
 }
 
+pub fn is_benign_glog_noise_line(raw_line: &str) -> bool {
+    let line = raw_line.trim();
+    if line.is_empty() {
+        return true;
+    }
+    if line.contains("Error:") || line.contains("FATAL") || line.contains("panic:") {
+        return false;
+    }
+    if line.contains("logging before google.Init:")
+        || line.contains("Initialized Android local timezone")
+        || line.contains("server_zerog.go:")
+    {
+        return true;
+    }
+    // Standard glog INFO / WARNING prefix: `I1210 13:52:48.970854 ...` or `W1210 ...`
+    let bytes = line.as_bytes();
+    if bytes.len() >= 18
+        && matches!(bytes[0], b'I' | b'W')
+        && bytes[1..5].iter().all(|b| b.is_ascii_digit())
+        && bytes[5] == b' '
+        && line.contains(".go:")
+    {
+        return true;
+    }
+    false
+}
+
 pub fn clean_agy_error_text(raw: &str) -> String {
     let stripped = strip_ansi(raw);
     let mut kept_lines: Vec<String> = Vec::new();
+    let mut saw_benign_noise = false;
 
     for raw_line in stripped.lines() {
         let mut line = raw_line.trim().to_string();
@@ -3501,13 +3618,18 @@ pub fn clean_agy_error_text(raw: &str) -> String {
         // Strip internal glog startup noise e.g.
         // "ERROR: logging before google.Init: I1210 08:52:48.970854 1 server_zerog.go:66] Initialized Android local timezone to Asia/Jakarta Error: ..."
         if line.contains("logging before google.Init:") || line.contains("server_zerog.go:") {
+            saw_benign_noise = true;
             if let Some(pos) = line.find("Error:") {
                 line = line[pos..].trim().to_string();
-            } else if line.contains("Initialized Android local timezone") {
+            } else {
                 continue;
             }
+        } else if is_benign_glog_noise_line(&line) {
+            saw_benign_noise = true;
+            continue;
         }
         if line.starts_with("Initialized Android local timezone") {
+            saw_benign_noise = true;
             continue;
         }
         if let Some(rest) = line.strip_prefix("Error:") {
@@ -3520,7 +3642,11 @@ pub fn clean_agy_error_text(raw: &str) -> String {
 
     let joined = kept_lines.join("\n").trim().to_string();
     if joined.is_empty() {
-        stripped.trim().to_string()
+        if saw_benign_noise {
+            String::new()
+        } else {
+            stripped.trim().to_string()
+        }
     } else {
         joined
     }
@@ -4100,5 +4226,41 @@ mod tests {
         let detail = format_acp_failure_detail("native agy ACP server failed to initialize", None, &tail);
         assert!(detail.contains("native agy ACP server failed to initialize"));
         assert!(detail.contains("failed to bind loopback listener"));
+
+        // Pure glog Android timezone noise must clean to empty string (never leak into UI stderr).
+        let pure_noise = "ERROR: logging before google.Init: I1210 13:52:48.970854 1 server_zerog.go:66] Initialized Android local timezone to Asia/Jakarta\n";
+        assert_eq!(clean_agy_error_text(pure_noise), "");
+
+        // v1.5.27 `agy usage --json` structured `command.data.groups` envelope.
+        let v15_usage = r#"{
+            "status":"SUCCESS",
+            "response":"Gemini Models\tWeekly Limit Remaining\t38%\t2026-12-13T05:51:38Z\n",
+            "command":{
+                "name":"usage",
+                "data":{
+                    "groups":[
+                        {
+                            "name":"Gemini Models",
+                            "description":"Models within this group: Gemini 4 Neon, Gemini 4 Carbon",
+                            "buckets":[
+                                {"id":"gemini-weekly","name":"Weekly Limit Remaining","description":"Refreshes in 2 days, 22 hours.","remaining_fraction":0.3802,"reset_time":"2026-12-13T05:51:38Z"}
+                            ]
+                        }
+                    ]
+                }
+            }
+        }"#;
+        let parsed = parse_usage_report(v15_usage);
+        assert_eq!(parsed.groups.len(), 1);
+        assert_eq!(parsed.groups[0].title, "Gemini Models");
+        assert_eq!(
+            parsed.groups[0].models_subtitle.as_deref(),
+            Some("Gemini 4 Neon, Gemini 4 Carbon")
+        );
+        assert_eq!(
+            parsed.groups[0].limits[0].reset_text.as_deref(),
+            Some("2026-12-13T05:51:38Z")
+        );
+        assert!((parsed.groups[0].limits[0].remaining_percent.unwrap() - 38.02).abs() < 0.05);
     }
 }

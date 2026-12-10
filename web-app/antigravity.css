@@ -2050,25 +2050,56 @@ body {
 
 .agy-port-chip {
   height: 28px;
-  padding: 0 9px;
+  padding: 0 3px 0 9px;
   border-radius: 999px;
-  border: 1px solid rgba(34, 197, 94, 0.35);
-  background: rgba(34, 197, 94, 0.11);
-  color: #bbf7d0;
+  border: 1px solid rgba(255, 255, 255, 0.22);
+  background: rgba(255, 255, 255, 0.08);
+  color: #f4f4f6;
   font-family: var(--agy-mono);
   font-size: 11.5px;
   font-weight: 600;
   display: inline-flex;
   align-items: center;
-  gap: 5px;
-  cursor: pointer;
+  gap: 4px;
   white-space: nowrap;
 }
 
 .agy-port-chip.is-active {
-  background: rgba(34, 197, 94, 0.28);
-  border-color: #4ade80;
+  background: rgba(255, 255, 255, 0.18);
+  border-color: rgba(255, 255, 255, 0.55);
   color: #ffffff;
+}
+
+.agy-port-open {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  border: none;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  padding: 0 3px 0 0;
+  cursor: pointer;
+}
+
+.agy-port-stop {
+  width: 22px;
+  height: 22px;
+  border-radius: 999px;
+  border: none;
+  background: rgba(255, 255, 255, 0.08);
+  color: #d4d4dc;
+  font-size: 11px;
+  line-height: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+}
+
+.agy-port-stop:active {
+  background: rgba(239, 68, 68, 0.35);
+  color: #fecaca;
 }
 
 .agy-prev-url-bar {
@@ -2842,9 +2873,10 @@ body {
 
 .agy-usage-win-meta {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
-  gap: 8px;
+  gap: 4px 10px;
   font-size: 11.5px;
   color: #d4d4d8;
 }
