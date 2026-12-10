@@ -27,7 +27,9 @@ android/app/src/*/jniLibs/**/*.so
 android/app/src/main/assets/vscode-web/
 android/app/src/main/assets/runtimes/
 
-# Local environment & OS files
+# Local environment, AI workspace notes & OS files
+AGENTS.md
+GEMINI.md
 .env
 .env.*
 .DS_Store

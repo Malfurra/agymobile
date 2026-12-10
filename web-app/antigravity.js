@@ -14,11 +14,30 @@
   const RUNNABLE_EXT_RE = /\.(html?|m?js|cjs|ts|py|go|sh)$/i;
   const LOCALHOST_URL_RE = /https?:\/\/(?:localhost|127\.0\.0\.1|0\.0\.0\.0|\[::1\]):(\d{4,5})(\/[^\s"'<>)\]]*)?/gi;
 
-  // Singularity sculpted flowing S emblem (1:1 Antigravity ribbon aesthetic)
-  const AGY_ARCH_SVG =
-    '<svg viewBox="0 0 64 64" fill="none" stroke="currentColor" stroke-width="9.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
-    '<path d="M44 17.5 C40 12.5 23 11.5 19.5 19.5 C16 27.5 26 30 33 32 C40 34 48 37 44.5 45 C41 53 24 52 20 46.5"/>' +
-    '</svg>';
+  // Singularity sculpted S emblem with 4-color Antigravity spectrum gradient (unique defs ID per mount)
+  const SINGULARITY_S_PATH =
+    'M48.5,13.5 C41,6.5 21.5,7 15,15 C10,21.2 12,30.2 20.5,34 C26,36.5 33.5,37 38,39.4 ' +
+    'C41.5,41.3 41.2,45.2 37.6,47.2 C33,49.8 24.8,48.6 21,44.4 C18.4,41.6 14.4,42.2 13.2,45.2 ' +
+    'C12.2,47.8 13.2,49.8 15.5,50.5 C23,57.5 42.5,57 49,49 C54,42.8 52,33.8 43.5,30 ' +
+    'C38,27.5 30.5,27 26,24.6 C22.5,22.7 22.8,18.8 26.4,16.8 C31,14.2 39.2,15.4 43,19.6 ' +
+    'C45.6,22.4 49.6,21.8 50.8,18.8 C51.8,16.2 50.8,14.2 48.5,13.5 Z';
+
+  function renderSingularityLogoSvg(uid) {
+    const gid = 'sg-grad-' + uid;
+    return (
+      '<svg viewBox="0 0 64 64" fill="none" aria-hidden="true">' +
+        '<defs>' +
+          '<linearGradient id="' + gid + '" x1="12" y1="9" x2="52" y2="55" gradientUnits="userSpaceOnUse">' +
+            '<stop offset="0%" stop-color="#4285F4"/>' +
+            '<stop offset="35%" stop-color="#EA4335"/>' +
+            '<stop offset="68%" stop-color="#FBBC05"/>' +
+            '<stop offset="100%" stop-color="#34A853"/>' +
+          '</linearGradient>' +
+        '</defs>' +
+        '<path d="' + SINGULARITY_S_PATH + '" fill="url(#' + gid + ')"/>' +
+      '</svg>'
+    );
+  }
 
   const SEND_SVG =
     '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M12 19V5"/><path d="m5 12 7-7 7 7"/></svg>';
@@ -774,8 +793,8 @@
 
     els.modalRoot = id('agy-modal-root');
 
-    els.brandMark.innerHTML = AGY_ARCH_SVG;
-    els.lockLogo.innerHTML = AGY_ARCH_SVG;
+    els.brandMark.innerHTML = renderSingularityLogoSvg('brand');
+    els.lockLogo.innerHTML = renderSingularityLogoSvg('lock');
   }
 
   function showToast(message, isError) {
@@ -2242,7 +2261,7 @@
       const wsName = basename(getWorkspace());
       els.stream.innerHTML =
         '<div class="agy-welcome">' +
-          '<div class="agy-welcome-logo">' + AGY_ARCH_SVG + '</div>' +
+          '<div class="agy-welcome-logo">' + renderSingularityLogoSvg('welcome') + '</div>' +
           '<h2>' + escapeHtml(first ? ('Hi ' + first + '.') : 'Hi there.') + '</h2>' +
           '<p class="agy-welcome-sub">Ready in <code>' + escapeHtml(wsName) + '</code> — Git, Node, Python 3, Go &amp; Localhost Preview active.</p>' +
           '<div class="agy-starters">' +

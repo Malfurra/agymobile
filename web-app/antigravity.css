@@ -16,7 +16,8 @@
   --agy-ok: #22c55e;
   --agy-warn: #f59e0b;
   --agy-err: #ef4444;
-  --agy-font: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+  --agy-display: 'Syne', 'Space Grotesk', -apple-system, BlinkMacSystemFont, sans-serif;
+  --agy-font: 'Space Grotesk', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
   --agy-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
   --agy-radius: 12px;
 }
@@ -112,23 +113,23 @@ body {
 }
 
 .agy-brand-mark {
-  width: 22px;
-  height: 22px;
+  width: 24px;
+  height: 24px;
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  color: #ffffff;
 }
 
 .agy-brand-mark svg {
-  width: 22px;
-  height: 22px;
+  width: 24px;
+  height: 24px;
 }
 
 .agy-brand-name {
-  font-size: 15px;
-  font-weight: 650;
-  letter-spacing: -0.02em;
+  font-family: var(--agy-display);
+  font-size: 16px;
+  font-weight: 700;
+  letter-spacing: -0.025em;
   color: #ffffff;
 }
 
@@ -964,9 +965,10 @@ body {
 
 .agy-lock-card h1 {
   margin: 6px 0 0;
-  font-size: 22px;
-  font-weight: 650;
-  letter-spacing: -0.025em;
+  font-family: var(--agy-display);
+  font-size: 24px;
+  font-weight: 700;
+  letter-spacing: -0.03em;
   color: #ffffff;
 }
 
@@ -1070,22 +1072,21 @@ body {
 }
 
 .agy-welcome-logo {
-  width: 46px;
-  height: 46px;
-  color: #e4e4e7;
-  opacity: 0.92;
+  width: 52px;
+  height: 52px;
 }
 
 .agy-welcome-logo svg {
-  width: 46px;
-  height: 46px;
+  width: 52px;
+  height: 52px;
 }
 
 .agy-welcome h2 {
   margin: 2px 0 0;
-  font-size: 24px;
-  font-weight: 600;
-  letter-spacing: -0.025em;
+  font-family: var(--agy-display);
+  font-size: 26px;
+  font-weight: 700;
+  letter-spacing: -0.03em;
   color: #ffffff;
 }
 

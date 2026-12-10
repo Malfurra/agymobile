@@ -272,19 +272,17 @@ jobs:
           generate_release_notes: false
           make_latest: true
           body: |
-            ## Singularity ${{ steps.meta.outputs.tag }} — 1:1 Antigravity Mobile
+            ## Singularity ${{ steps.meta.outputs.tag }}
 
-            ### Download & Install (Langsung Pasang)
-            - **`Singularity-arm64.apk`** — Untuk **HP Android ARM64** (Infinix, Samsung, Xiaomi, Pixel, OnePlus, dll., Android 8.0+ / API 26+).
-            - **`Singularity-x86_64-bluestacks.apk`** — Untuk **Emulator x86_64** (BlueStacks 5, Android Studio x86_64 AVD).
+            ### Unduh & Pasang
+            - **`Singularity-arm64.apk`** — untuk HP Android (Android 8.0+ / API 26+).
+            - **`Singularity-x86_64-bluestacks.apk`** — untuk emulator x86_64 (BlueStacks 5 / AVD).
 
-            ### Fitur Utama
-            - **Desain Monokrom 1:1 Singularity / Antigravity PC** — logo **S** bergaya Antigravity, bar kuota putih bersih, ikon workspace & storage hitam-putih, label **PRO / ULTRA** biru Google asli (tanpa background/stroke), dan pemilih model bersih tanpa label `AGY`/`CLAUDE`.
-            - **Login Google Native Account Picker** — langsung memilih akun Google di perangkat Android lalu konfirmasi cepat via bottom-sheet gelap.
-            - **Ringan & 60fps Tanpa Patah-Patah** — WebView hardware-accelerated, tanpa `backdrop-filter` berat, dan streaming canvas berbasis `requestAnimationFrame`.
-            - **Localhost Live Preview + Reverse Proxy** — auto-deteksi port localhost (`Vite`, `Next.js`, `Python`, `Node`, `Go`), toggle Direct / Proxy+DevTools Console, serta Mobile / Desktop 1024px viewport.
-            - **In-App Auto-Updater di Sidebar** — otomatis mendeteksi release GitHub terbaru dan langsung mengunduh APK update satu ketuk.
-            - **Full Developer Runtimes On-Device** — Native `agy`, Git + HTTPS, Bash, Node.js 24 LTS + `npm`/`npx`, Python 3.14 + `pdb`, Go 1.27 + `yaegi`.
+            ### Ringkasan
+            - Ruang kerja AI mobile **Singularity** dengan logo **S** warna-warni bergaya gradien spektrum dan tipografi unik.
+            - Tampilan monokrom gelap yang sangat ringan (60fps), bar kuota putih bersih, serta panel **Models & Quota** terintegrasi.
+            - Pratinjau **Localhost Live Preview** (Mobile & Desktop 1024px), editor & diff berkas, kloning Git, serta terminal pengembangan siap pakai (Git, Bash, Node.js, Python 3, Go).
+            - Tombol **Update** otomatis di sidebar saat versi terbaru dirilis.
           files: |
             dist/Singularity-arm64.apk
             dist/Singularity-x86_64-bluestacks.apk
