@@ -5,30 +5,97 @@
     android:height="108dp"
     android:viewportWidth="108"
     android:viewportHeight="108">
-    <!-- Singularity sculpted flowing S emblem with 4-color Antigravity spectrum gradient -->
+    <!-- Singularity sculpted S emblem — 1:1 Antigravity dominant luminous blue with soft green/yellow/red top aurora crown -->
     <group
         android:translateX="22"
         android:translateY="22">
+        <!-- Layer 1: Dominant luminous Google Blue base (~68% of emblem) -->
         <path
             android:pathData="M48.5,13.5 C41,6.5 21.5,7 15,15 C10,21.2 12,30.2 20.5,34 C26,36.5 33.5,37 38,39.4 C41.5,41.3 41.2,45.2 37.6,47.2 C33,49.8 24.8,48.6 21,44.4 C18.4,41.6 14.4,42.2 13.2,45.2 C12.2,47.8 13.2,49.8 15.5,50.5 C23,57.5 42.5,57 49,49 C54,42.8 52,33.8 43.5,30 C38,27.5 30.5,27 26,24.6 C22.5,22.7 22.8,18.8 26.4,16.8 C31,14.2 39.2,15.4 43,19.6 C45.6,22.4 49.6,21.8 50.8,18.8 C51.8,16.2 50.8,14.2 48.5,13.5 Z">
             <aapt:attr name="android:fillColor">
                 <gradient
-                    android:endX="52"
-                    android:endY="55"
-                    android:startX="12"
-                    android:startY="9"
+                    android:endX="50"
+                    android:endY="56"
+                    android:startX="14"
+                    android:startY="10"
                     android:type="linear">
                     <item
-                        android:color="#4285F4"
+                        android:color="#4A8DF8"
                         android:offset="0.0" />
                     <item
-                        android:color="#EA4335"
-                        android:offset="0.35" />
+                        android:color="#3B82F6"
+                        android:offset="0.45" />
                     <item
-                        android:color="#FBBC05"
-                        android:offset="0.68" />
+                        android:color="#4285F4"
+                        android:offset="0.75" />
                     <item
-                        android:color="#34A853"
+                        android:color="#5AA9FF"
+                        android:offset="1.0" />
+                </gradient>
+            </aapt:attr>
+        </path>
+        <!-- Layer 2: Soft upper-left emerald green aurora glow -->
+        <path
+            android:pathData="M48.5,13.5 C41,6.5 21.5,7 15,15 C10,21.2 12,30.2 20.5,34 C26,36.5 33.5,37 38,39.4 C41.5,41.3 41.2,45.2 37.6,47.2 C33,49.8 24.8,48.6 21,44.4 C18.4,41.6 14.4,42.2 13.2,45.2 C12.2,47.8 13.2,49.8 15.5,50.5 C23,57.5 42.5,57 49,49 C54,42.8 52,33.8 43.5,30 C38,27.5 30.5,27 26,24.6 C22.5,22.7 22.8,18.8 26.4,16.8 C31,14.2 39.2,15.4 43,19.6 C45.6,22.4 49.6,21.8 50.8,18.8 C51.8,16.2 50.8,14.2 48.5,13.5 Z">
+            <aapt:attr name="android:fillColor">
+                <gradient
+                    android:centerX="17"
+                    android:centerY="20"
+                    android:gradientRadius="15"
+                    android:type="radial">
+                    <item
+                        android:color="#EB34C759"
+                        android:offset="0.0" />
+                    <item
+                        android:color="#734ADE80"
+                        android:offset="0.48" />
+                    <item
+                        android:color="#003B82F6"
+                        android:offset="1.0" />
+                </gradient>
+            </aapt:attr>
+        </path>
+        <!-- Layer 3: Warm golden yellow top peak glow -->
+        <path
+            android:pathData="M48.5,13.5 C41,6.5 21.5,7 15,15 C10,21.2 12,30.2 20.5,34 C26,36.5 33.5,37 38,39.4 C41.5,41.3 41.2,45.2 37.6,47.2 C33,49.8 24.8,48.6 21,44.4 C18.4,41.6 14.4,42.2 13.2,45.2 C12.2,47.8 13.2,49.8 15.5,50.5 C23,57.5 42.5,57 49,49 C54,42.8 52,33.8 43.5,30 C38,27.5 30.5,27 26,24.6 C22.5,22.7 22.8,18.8 26.4,16.8 C31,14.2 39.2,15.4 43,19.6 C45.6,22.4 49.6,21.8 50.8,18.8 C51.8,16.2 50.8,14.2 48.5,13.5 Z">
+            <aapt:attr name="android:fillColor">
+                <gradient
+                    android:centerX="30"
+                    android:centerY="10"
+                    android:gradientRadius="13"
+                    android:type="radial">
+                    <item
+                        android:color="#F5FFD028"
+                        android:offset="0.0" />
+                    <item
+                        android:color="#8CFBBF24"
+                        android:offset="0.45" />
+                    <item
+                        android:color="#00FBBF24"
+                        android:offset="1.0" />
+                </gradient>
+            </aapt:attr>
+        </path>
+        <!-- Layer 4: Coral orange-red top-right crest melting via soft violet into Google Blue -->
+        <path
+            android:pathData="M48.5,13.5 C41,6.5 21.5,7 15,15 C10,21.2 12,30.2 20.5,34 C26,36.5 33.5,37 38,39.4 C41.5,41.3 41.2,45.2 37.6,47.2 C33,49.8 24.8,48.6 21,44.4 C18.4,41.6 14.4,42.2 13.2,45.2 C12.2,47.8 13.2,49.8 15.5,50.5 C23,57.5 42.5,57 49,49 C54,42.8 52,33.8 43.5,30 C38,27.5 30.5,27 26,24.6 C22.5,22.7 22.8,18.8 26.4,16.8 C31,14.2 39.2,15.4 43,19.6 C45.6,22.4 49.6,21.8 50.8,18.8 C51.8,16.2 50.8,14.2 48.5,13.5 Z">
+            <aapt:attr name="android:fillColor">
+                <gradient
+                    android:centerX="43"
+                    android:centerY="13"
+                    android:gradientRadius="15"
+                    android:type="radial">
+                    <item
+                        android:color="#F2FF5A36"
+                        android:offset="0.0" />
+                    <item
+                        android:color="#94EA4335"
+                        android:offset="0.42" />
+                    <item
+                        android:color="#388B5CF6"
+                        android:offset="0.75" />
+                    <item
+                        android:color="#004285F4"
                         android:offset="1.0" />
                 </gradient>
             </aapt:attr>

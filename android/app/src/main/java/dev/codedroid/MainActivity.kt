@@ -1,9 +1,7 @@
 package dev.codedroid
 
 import android.Manifest
-import android.accounts.AccountManager
 import android.annotation.SuppressLint
-import android.app.Activity
 import android.app.DownloadManager
 import android.content.ActivityNotFoundException
 import android.content.ComponentName
@@ -25,7 +23,6 @@ import android.os.Build
 import android.os.Bundle
 import android.os.Environment
 import android.os.IBinder
-import android.os.SystemClock
 import android.util.Log
 import android.util.TypedValue
 import android.view.Gravity
@@ -86,44 +83,8 @@ class MainActivity : AppCompatActivity() {
     private var loadedPort: Int = -1
     private var pageLoaded = false
     private var pendingAuthUri: Uri? = null
-    private var pendingGoogleAuthUrl: String? = null
-    private var googlePickerLaunchedAtMs: Long = 0L
     private var latestAuthStatusJson: String? = null
     private var lastBackPressMs: Long = 0L
-
-    private val googleAccountPickerLauncher =
-        registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
-            val targetUrl = pendingGoogleAuthUrl
-            val elapsedMs = SystemClock.elapsedRealtime() - googlePickerLaunchedAtMs
-            pendingGoogleAuthUrl = null
-            if (targetUrl.isNullOrBlank()) return@registerForActivityResult
-            if (result.resultCode == Activity.RESULT_OK) {
-                val chosenEmail = result.data?.getStringExtra(AccountManager.KEY_ACCOUNT_NAME)
-                try {
-                    authManager.launchAuthSheet(this, targetUrl, loginHint = chosenEmail)
-                } catch (err: Exception) {
-                    Toast.makeText(
-                        this,
-                        err.message ?: "Unable to open Google sign-in",
-                        Toast.LENGTH_LONG
-                    ).show()
-                }
-            } else if (elapsedMs < 350L) {
-                // Device/OEM auto-dismissed the system account picker (e.g. no saved Google account);
-                // fall straight into the auth sheet so the user can still sign in cleanly.
-                try {
-                    authManager.launchAuthSheet(this, targetUrl, loginHint = null)
-                } catch (err: Exception) {
-                    Toast.makeText(
-                        this,
-                        err.message ?: "Unable to open Google sign-in",
-                        Toast.LENGTH_LONG
-                    ).show()
-                }
-            } else {
-                dispatchJs("window.__CODEDROID_BRIDGE__ && window.__CODEDROID_BRIDGE__.onAuthCancelled && window.__CODEDROID_BRIDGE__.onAuthCancelled();")
-            }
-        }
 
     private val notificationPermissionLauncher =
         registerForActivityResult(ActivityResultContracts.RequestPermission()) { _ -> }
@@ -932,34 +893,6 @@ class MainActivity : AppCompatActivity() {
         fun launchAuthUrl(url: String) {
             runOnUiThread {
                 if (!isLoopbackEndpointUrl(webView.url)) return@runOnUiThread
-                val parsed = AuthManager.parseAllowedAuthUri(url)
-                val isGoogleOAuth = parsed != null &&
-                    parsed.host.equals("accounts.google.com", ignoreCase = true) &&
-                    (parsed.path?.contains("oauth2", ignoreCase = true) == true) &&
-                    parsed.getQueryParameter("login_hint").isNullOrBlank()
-
-                if (isGoogleOAuth) {
-                    try {
-                        val chooseIntent = AccountManager.newChooseAccountIntent(
-                            null,
-                            null,
-                            arrayOf("com.google"),
-                            null,
-                            null,
-                            null,
-                            null
-                        )
-                        if (chooseIntent.resolveActivity(packageManager) != null) {
-                            pendingGoogleAuthUrl = url
-                            googlePickerLaunchedAtMs = SystemClock.elapsedRealtime()
-                            googleAccountPickerLauncher.launch(chooseIntent)
-                            return@runOnUiThread
-                        }
-                    } catch (_: Exception) {
-                        pendingGoogleAuthUrl = null
-                    }
-                }
-
                 try {
                     authManager.launchAuthSheet(this@MainActivity, url)
                 } catch (err: Exception) {

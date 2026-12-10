@@ -14,7 +14,7 @@
   const RUNNABLE_EXT_RE = /\.(html?|m?js|cjs|ts|py|go|sh)$/i;
   const LOCALHOST_URL_RE = /https?:\/\/(?:localhost|127\.0\.0\.1|0\.0\.0\.0|\[::1\]):(\d{4,5})(\/[^\s"'<>)\]]*)?/gi;
 
-  // Singularity sculpted S emblem with 4-color Antigravity spectrum gradient (unique defs ID per mount)
+  // Singularity sculpted S emblem — 1:1 Antigravity dominant luminous blue with soft green/yellow/red top aurora crown
   const SINGULARITY_S_PATH =
     'M48.5,13.5 C41,6.5 21.5,7 15,15 C10,21.2 12,30.2 20.5,34 C26,36.5 33.5,37 38,39.4 ' +
     'C41.5,41.3 41.2,45.2 37.6,47.2 C33,49.8 24.8,48.6 21,44.4 C18.4,41.6 14.4,42.2 13.2,45.2 ' +
@@ -23,18 +23,40 @@
     'C45.6,22.4 49.6,21.8 50.8,18.8 C51.8,16.2 50.8,14.2 48.5,13.5 Z';
 
   function renderSingularityLogoSvg(uid) {
-    const gid = 'sg-grad-' + uid;
+    const bId = 'sg-blue-' + uid;
+    const gId = 'sg-green-' + uid;
+    const yId = 'sg-yellow-' + uid;
+    const rId = 'sg-red-' + uid;
     return (
       '<svg viewBox="0 0 64 64" fill="none" aria-hidden="true">' +
         '<defs>' +
-          '<linearGradient id="' + gid + '" x1="12" y1="9" x2="52" y2="55" gradientUnits="userSpaceOnUse">' +
-            '<stop offset="0%" stop-color="#4285F4"/>' +
-            '<stop offset="35%" stop-color="#EA4335"/>' +
-            '<stop offset="68%" stop-color="#FBBC05"/>' +
-            '<stop offset="100%" stop-color="#34A853"/>' +
+          '<linearGradient id="' + bId + '" x1="14" y1="10" x2="50" y2="56" gradientUnits="userSpaceOnUse">' +
+            '<stop offset="0%" stop-color="#4A8DF8"/>' +
+            '<stop offset="45%" stop-color="#3B82F6"/>' +
+            '<stop offset="75%" stop-color="#4285F4"/>' +
+            '<stop offset="100%" stop-color="#5AA9FF"/>' +
           '</linearGradient>' +
+          '<radialGradient id="' + gId + '" cx="17" cy="20" r="15" gradientUnits="userSpaceOnUse">' +
+            '<stop offset="0%" stop-color="#34C759" stop-opacity="0.92"/>' +
+            '<stop offset="48%" stop-color="#4ADE80" stop-opacity="0.45"/>' +
+            '<stop offset="100%" stop-color="#3B82F6" stop-opacity="0"/>' +
+          '</radialGradient>' +
+          '<radialGradient id="' + yId + '" cx="30" cy="10" r="13" gradientUnits="userSpaceOnUse">' +
+            '<stop offset="0%" stop-color="#FFD028" stop-opacity="0.96"/>' +
+            '<stop offset="45%" stop-color="#FBBF24" stop-opacity="0.55"/>' +
+            '<stop offset="100%" stop-color="#FBBF24" stop-opacity="0"/>' +
+          '</radialGradient>' +
+          '<radialGradient id="' + rId + '" cx="43" cy="13" r="15" gradientUnits="userSpaceOnUse">' +
+            '<stop offset="0%" stop-color="#FF5A36" stop-opacity="0.95"/>' +
+            '<stop offset="42%" stop-color="#EA4335" stop-opacity="0.58"/>' +
+            '<stop offset="75%" stop-color="#8B5CF6" stop-opacity="0.22"/>' +
+            '<stop offset="100%" stop-color="#4285F4" stop-opacity="0"/>' +
+          '</radialGradient>' +
         '</defs>' +
-        '<path d="' + SINGULARITY_S_PATH + '" fill="url(#' + gid + ')"/>' +
+        '<path d="' + SINGULARITY_S_PATH + '" fill="url(#' + bId + ')"/>' +
+        '<path d="' + SINGULARITY_S_PATH + '" fill="url(#' + gId + ')"/>' +
+        '<path d="' + SINGULARITY_S_PATH + '" fill="url(#' + yId + ')"/>' +
+        '<path d="' + SINGULARITY_S_PATH + '" fill="url(#' + rId + ')"/>' +
       '</svg>'
     );
   }

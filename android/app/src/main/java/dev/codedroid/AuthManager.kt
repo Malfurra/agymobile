@@ -129,41 +129,45 @@ class AuthManager(context: Context) {
             .setSecondaryToolbarColor(Color.parseColor("#141418"))
             .build()
 
-        val sheetHeightPx = (activity.resources.displayMetrics.heightPixels * 0.72f).toInt().coerceAtLeast(480)
-        val sheetIntent = CustomTabsIntent.Builder()
-            .setDefaultColorSchemeParams(colorParams)
-            .setColorScheme(CustomTabsIntent.COLOR_SCHEME_DARK)
-            .setInitialActivityHeightPx(sheetHeightPx, CustomTabsIntent.ACTIVITY_HEIGHT_ADJUSTABLE)
-            .setToolbarCornerRadiusDp(18)
-            .setUrlBarHidingEnabled(true)
-            .setShowTitle(true)
-            .setBookmarksButtonEnabled(false)
-            .setDownloadButtonEnabled(false)
-            .setShareState(CustomTabsIntent.SHARE_STATE_OFF)
-            .build()
-
+        // Tier 1: Dark rounded in-app bottom sheet (cornerRadiusDp max valid value is 16dp in AndroidX Browser).
         try {
+            val sheetHeightPx = (activity.resources.displayMetrics.heightPixels * 0.78f).toInt().coerceAtLeast(520)
+            val sheetIntent = CustomTabsIntent.Builder()
+                .setDefaultColorSchemeParams(colorParams)
+                .setColorScheme(CustomTabsIntent.COLOR_SCHEME_DARK)
+                .setInitialActivityHeightPx(sheetHeightPx, CustomTabsIntent.ACTIVITY_HEIGHT_ADJUSTABLE)
+                .setToolbarCornerRadiusDp(16)
+                .setUrlBarHidingEnabled(true)
+                .setShowTitle(true)
+                .setBookmarksButtonEnabled(false)
+                .setDownloadButtonEnabled(false)
+                .setShareState(CustomTabsIntent.SHARE_STATE_OFF)
+                .build()
             sheetIntent.launchUrl(activity, uri)
             return
         } catch (_: Exception) {
             // Some OEM browsers reject partial-height Custom Tabs; retry standard dark Custom Tab.
         }
 
-        val standardTabIntent = CustomTabsIntent.Builder()
-            .setDefaultColorSchemeParams(colorParams)
-            .setColorScheme(CustomTabsIntent.COLOR_SCHEME_DARK)
-            .setShowTitle(true)
-            .setShareState(CustomTabsIntent.SHARE_STATE_OFF)
-            .build()
-
+        // Tier 2: Standard dark Custom Tab.
         try {
+            val standardTabIntent = CustomTabsIntent.Builder()
+                .setDefaultColorSchemeParams(colorParams)
+                .setColorScheme(CustomTabsIntent.COLOR_SCHEME_DARK)
+                .setShowTitle(true)
+                .setShareState(CustomTabsIntent.SHARE_STATE_OFF)
+                .build()
             standardTabIntent.launchUrl(activity, uri)
+            return
         } catch (_: Exception) {
-            val fallback = Intent(Intent.ACTION_VIEW, uri).apply {
-                addCategory(Intent.CATEGORY_BROWSABLE)
-            }
-            activity.startActivity(fallback)
+            // Fall through to system browser intent.
         }
+
+        // Tier 3: Generic ACTION_VIEW browser fallback.
+        val fallback = Intent(Intent.ACTION_VIEW, uri).apply {
+            addCategory(Intent.CATEGORY_BROWSABLE)
+        }
+        activity.startActivity(fallback)
     }
 
     fun extractAuthCallbackUri(intent: Intent?): Uri? {
