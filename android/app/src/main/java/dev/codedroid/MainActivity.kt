@@ -8,8 +8,14 @@ import android.content.Context
 import android.content.Intent
 import android.content.ServiceConnection
 import android.content.pm.PackageManager
+import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.ColorFilter
+import android.graphics.Paint
+import android.graphics.Path
+import android.graphics.PixelFormat
 import android.graphics.Typeface
+import android.graphics.drawable.Drawable
 import android.graphics.drawable.GradientDrawable
 import android.net.Uri
 import android.os.Build
@@ -293,22 +299,23 @@ class MainActivity : AppCompatActivity() {
         val code: String = label,
         val keyCode: Int = 0,
         val modifier: String? = null,
-        val action: String? = null
+        val action: String? = null,
+        val arrowDir: String? = null
     )
 
     private fun buildAccessoryKeybar(surfaceColor: Int, fgColor: Int, accentColor: Int): View {
         val keyBg = ContextCompat.getColor(this, R.color.cd_key)
         val specs = listOf(
-            KeySpec("✦ Agent", action = "agent"),
+            KeySpec("Agent", action = "agent"),
             KeySpec("Esc", key = "Escape", code = "Escape", keyCode = 27),
             KeySpec("Tab", key = "Tab", code = "Tab", keyCode = 9),
             KeySpec("Ctrl", modifier = "ctrl"),
             KeySpec("Alt", modifier = "alt"),
             KeySpec("Shift", modifier = "shift"),
-            KeySpec("←", key = "ArrowLeft", code = "ArrowLeft", keyCode = 37),
-            KeySpec("↓", key = "ArrowDown", code = "ArrowDown", keyCode = 40),
-            KeySpec("↑", key = "ArrowUp", code = "ArrowUp", keyCode = 38),
-            KeySpec("→", key = "ArrowRight", code = "ArrowRight", keyCode = 39),
+            KeySpec("", key = "ArrowLeft", code = "ArrowLeft", keyCode = 37, arrowDir = "left"),
+            KeySpec("", key = "ArrowDown", code = "ArrowDown", keyCode = 40, arrowDir = "down"),
+            KeySpec("", key = "ArrowUp", code = "ArrowUp", keyCode = 38, arrowDir = "up"),
+            KeySpec("", key = "ArrowRight", code = "ArrowRight", keyCode = 39, arrowDir = "right"),
             KeySpec("|"),
             KeySpec("/"),
             KeySpec("\\"),
@@ -337,16 +344,28 @@ class MainActivity : AppCompatActivity() {
 
         for (spec in specs) {
             val isAgent = spec.action == "agent"
+            val isArrow = spec.arrowDir != null
             val chip = TextView(this).apply {
                 text = spec.label
                 setTextColor(if (isAgent) Color.WHITE else fgColor)
                 setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
                 typeface = if (spec.modifier != null || isAgent) Typeface.DEFAULT_BOLD else Typeface.MONOSPACE
                 gravity = Gravity.CENTER
-                minWidth = dp(if (spec.label.length == 1) 34 else 46)
+                minWidth = dp(if (isArrow || spec.label.length == 1) 34 else 46)
                 minimumHeight = dp(32)
-                setPadding(dp(9), dp(4), dp(9), dp(4))
+                setPadding(dp(if (isArrow) 8 else 9), dp(4), dp(if (isArrow) 8 else 9), dp(4))
                 background = roundedDrawable(if (isAgent) accentColor else keyBg, dp(6).toFloat())
+                if (isAgent) {
+                    val spark = SparkleKeyDrawable(Color.WHITE, dp(13))
+                    spark.setBounds(0, 0, dp(13), dp(13))
+                    setCompoundDrawables(spark, null, null, null)
+                    compoundDrawablePadding = dp(5)
+                } else if (isArrow) {
+                    val arrow = ArrowKeyDrawable(spec.arrowDir!!, fgColor, dp(14))
+                    arrow.setBounds(0, 0, dp(14), dp(14))
+                    setCompoundDrawables(arrow, null, null, null)
+                    contentDescription = spec.key
+                }
                 isClickable = true
                 isFocusable = false
                 setOnClickListener { onAccessoryKeyPressed(spec) }
@@ -665,6 +684,117 @@ class MainActivity : AppCompatActivity() {
             cornerRadius = radiusPx
             setColor(fillColor)
         }
+    }
+
+    private class ArrowKeyDrawable(
+        private val direction: String,
+        color: Int,
+        private val sizePx: Int
+    ) : Drawable() {
+        private val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            this.color = color
+            style = Paint.Style.STROKE
+            strokeWidth = (sizePx / 8.5f).coerceAtLeast(2.2f)
+            strokeCap = Paint.Cap.ROUND
+            strokeJoin = Paint.Join.ROUND
+        }
+
+        override fun getIntrinsicWidth(): Int = sizePx
+        override fun getIntrinsicHeight(): Int = sizePx
+
+        override fun draw(canvas: Canvas) {
+            val b = bounds
+            val w = b.width().toFloat()
+            val h = b.height().toFloat()
+            val cx = b.left + w / 2f
+            val cy = b.top + h / 2f
+            val r = minOf(w, h) * 0.34f
+            val head = r * 0.65f
+            val path = Path()
+            when (direction) {
+                "left" -> {
+                    path.moveTo(cx + r, cy)
+                    path.lineTo(cx - r, cy)
+                    path.moveTo(cx - r + head, cy - head)
+                    path.lineTo(cx - r, cy)
+                    path.lineTo(cx - r + head, cy + head)
+                }
+                "right" -> {
+                    path.moveTo(cx - r, cy)
+                    path.lineTo(cx + r, cy)
+                    path.moveTo(cx + r - head, cy - head)
+                    path.lineTo(cx + r, cy)
+                    path.lineTo(cx + r - head, cy + head)
+                }
+                "up" -> {
+                    path.moveTo(cx, cy + r)
+                    path.lineTo(cx, cy - r)
+                    path.moveTo(cx - head, cy - r + head)
+                    path.lineTo(cx, cy - r)
+                    path.lineTo(cx + head, cy - r + head)
+                }
+                else -> {
+                    path.moveTo(cx, cy - r)
+                    path.lineTo(cx, cy + r)
+                    path.moveTo(cx - head, cy + r - head)
+                    path.lineTo(cx, cy + r)
+                    path.lineTo(cx + head, cy + r - head)
+                }
+            }
+            canvas.drawPath(path, paint)
+        }
+
+        override fun setAlpha(alpha: Int) {
+            paint.alpha = alpha
+        }
+
+        override fun setColorFilter(colorFilter: ColorFilter?) {
+            paint.colorFilter = colorFilter
+        }
+
+        @Deprecated("Deprecated in Java")
+        override fun getOpacity(): Int = PixelFormat.TRANSLUCENT
+    }
+
+    private class SparkleKeyDrawable(
+        color: Int,
+        private val sizePx: Int
+    ) : Drawable() {
+        private val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            this.color = color
+            style = Paint.Style.FILL
+        }
+
+        override fun getIntrinsicWidth(): Int = sizePx
+        override fun getIntrinsicHeight(): Int = sizePx
+
+        override fun draw(canvas: Canvas) {
+            val b = bounds
+            val cx = b.exactCenterX()
+            val cy = b.exactCenterY()
+            val r = minOf(b.width(), b.height()) * 0.46f
+            val inner = r * 0.24f
+            val path = Path().apply {
+                moveTo(cx, cy - r)
+                quadTo(cx + inner, cy - inner, cx + r, cy)
+                quadTo(cx + inner, cy + inner, cx, cy + r)
+                quadTo(cx - inner, cy + inner, cx - r, cy)
+                quadTo(cx - inner, cy - inner, cx, cy - r)
+                close()
+            }
+            canvas.drawPath(path, paint)
+        }
+
+        override fun setAlpha(alpha: Int) {
+            paint.alpha = alpha
+        }
+
+        override fun setColorFilter(colorFilter: ColorFilter?) {
+            paint.colorFilter = colorFilter
+        }
+
+        @Deprecated("Deprecated in Java")
+        override fun getOpacity(): Int = PixelFormat.TRANSLUCENT
     }
 
     private fun dp(value: Int): Int {

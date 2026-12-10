@@ -165,6 +165,93 @@
     }
   }
 
+  function resolveAvatarSrc(rawUrl) {
+    const raw = String(rawUrl || '').trim();
+    if (!raw) return null;
+    if (raw.startsWith('/api/auth/avatar')) {
+      const cfg = window.__CODEDROID_CONFIG__ || {};
+      const token = cfg.token || new URLSearchParams(window.location.search).get('token') || '';
+      if (!token || raw.includes('token=')) return raw;
+      return raw + (raw.includes('?') ? '&' : '?') + 'token=' + encodeURIComponent(token);
+    }
+    if (raw.startsWith('https://')) return raw;
+    return null;
+  }
+
+  function openExternalUrl(rawUrl) {
+    const safe = safeHttpUrl(rawUrl);
+    if (!safe) return;
+    const b = bridge();
+    const handledNatively = b && typeof b.launchAuthUrl === 'function'
+      ? b.launchAuthUrl(safe)
+      : false;
+    if (!handledNatively) {
+      window.open(safe, '_blank', 'noopener,noreferrer');
+    }
+  }
+
+  function cleanCliErrorText(raw) {
+    const text = String(raw || '').trim();
+    if (!text) return '';
+    const lines = text.split(/\r?\n/);
+    const kept = [];
+    for (let i = 0; i < lines.length; i++) {
+      let line = lines[i].trim();
+      if (!line) continue;
+      if (line.includes('logging before google.Init:') || line.includes('server_zerog.go:')) {
+        const errIdx = line.indexOf('Error:');
+        if (errIdx >= 0) {
+          line = line.slice(errIdx);
+        } else if (line.includes('Initialized Android local timezone')) {
+          continue;
+        }
+      }
+      line = line.replace(/^Internal auth error:\s*/i, '').replace(/^Error:\s*/i, '').trim();
+      if (line) kept.push(line);
+    }
+    return kept.join('\n').trim() || text;
+  }
+
+  function extractVerifyUrlFromText(raw) {
+    const m = String(raw || '').match(/https:\/\/[^\s"'<>)\]]+/);
+    return m ? safeHttpUrl(m[0].replace(/[.,;]+$/, '')) : null;
+  }
+
+  function renderErrorOrVerifyHtml(rawMessage, explicitVerifyUrl) {
+    const cleaned = cleanCliErrorText(rawMessage);
+    const verifyUrl = safeHttpUrl(explicitVerifyUrl) || extractVerifyUrlFromText(cleaned);
+    const lower = cleaned.toLowerCase();
+    const isEligibility = Boolean(
+      lower.includes('eligibility check failed') ||
+      lower.includes('not eligible') ||
+      lower.includes('verify your account') ||
+      (verifyUrl && verifyUrl.includes('accounts.google.com'))
+    );
+
+    if (!isEligibility && !verifyUrl) {
+      return '<div class="cd-error-note">' + escapeHtml(cleaned) + '</div>';
+    }
+
+    const bodyText = verifyUrl
+      ? cleaned.replace(verifyUrl, '').replace(/:\s*$/, '.').trim()
+      : cleaned;
+
+    return (
+      '<div class="cd-verify-card">' +
+        '<div class="cd-verify-title">Verifikasi Akun Google Diperlukan</div>' +
+        '<p class="cd-verify-desc">' +
+          escapeHtml(bodyText || 'Akun Google ini memerlukan verifikasi kelayakan Antigravity di browser, atau gunakan akun Google personal lainnya.') +
+        '</p>' +
+        '<div class="cd-verify-actions">' +
+          (verifyUrl
+            ? '<button type="button" class="cd-verify-btn" data-open-verify-url="' + escapeHtml(verifyUrl) + '">Verifikasi di Browser</button>'
+            : '') +
+          '<button type="button" class="cd-verify-btn-secondary" data-switch-google-account="1">Ganti Akun Google</button>' +
+        '</div>' +
+      '</div>'
+    );
+  }
+
   function formatBytes(bytes) {
     const n = Number(bytes || 0);
     if (!Number.isFinite(n) || n <= 0) return '';
@@ -594,7 +681,7 @@
           '<button type="button" class="cd-icon-btn" id="cd-btn-usage" title="Models &amp; Quota (/usage)" aria-label="Models and Quota">' + USAGE_SVG + '</button>' +
           '<button type="button" class="cd-icon-btn" id="cd-btn-new" title="New Conversation" aria-label="New Conversation">' + NEW_CHAT_SVG + '</button>' +
           '<button type="button" class="cd-account-trigger" id="cd-btn-account" title="Account &amp; Usage">' +
-            '<span class="cd-avatar is-guest" id="cd-avatar"><span id="cd-avatar-letter">G</span><span class="cd-avatar-dot" id="cd-status-dot"></span></span>' +
+            '<span class="cd-avatar is-guest" id="cd-avatar"><img class="cd-avatar-img" id="cd-avatar-img" alt="" referrerpolicy="no-referrer" style="display:none"><span id="cd-avatar-letter">G</span><span class="cd-avatar-dot" id="cd-status-dot"></span></span>' +
             '<span class="cd-tier-badge" id="cd-tier-badge" style="display:none"></span>' +
           '</button>' +
           '<button type="button" class="cd-icon-btn" id="cd-btn-close" title="Close" aria-label="Close">&#x2715;</button>' +
@@ -664,6 +751,7 @@
     els.btnHistory = document.getElementById('cd-btn-history');
     els.btnAccount = document.getElementById('cd-btn-account');
     els.avatar = document.getElementById('cd-avatar');
+    els.avatarImg = document.getElementById('cd-avatar-img');
     els.avatarLetter = document.getElementById('cd-avatar-letter');
     els.statusDot = document.getElementById('cd-status-dot');
     els.tierBadge = document.getElementById('cd-tier-badge');
@@ -809,10 +897,36 @@
       renderStream(false);
     }
 
-    const identity = auth.email || auth.display_name || '';
+    const identity = auth.display_name || auth.email || '';
     const letter = authed && identity ? identity.trim().charAt(0).toUpperCase() : 'G';
     els.avatarLetter.textContent = letter;
     els.avatar.classList.toggle('is-guest', !authed);
+
+    const avatarSrc = authed ? resolveAvatarSrc(auth.avatar_url) : null;
+    if (els.avatarImg) {
+      if (avatarSrc) {
+        if (els.avatarImg.getAttribute('data-src') !== avatarSrc) {
+          els.avatarImg.setAttribute('data-src', avatarSrc);
+          els.avatarImg.onload = () => {
+            els.avatarImg.style.display = 'block';
+            els.avatarLetter.style.display = 'none';
+            els.avatar.classList.add('has-photo');
+          };
+          els.avatarImg.onerror = () => {
+            els.avatarImg.style.display = 'none';
+            els.avatarLetter.style.display = '';
+            els.avatar.classList.remove('has-photo');
+          };
+          els.avatarImg.src = avatarSrc;
+        }
+      } else {
+        els.avatarImg.removeAttribute('data-src');
+        els.avatarImg.removeAttribute('src');
+        els.avatarImg.style.display = 'none';
+        els.avatarLetter.style.display = '';
+        els.avatar.classList.remove('has-photo');
+      }
+    }
 
     els.statusDot.className = 'cd-avatar-dot';
     if (authed) {
@@ -1100,6 +1214,29 @@
     els.topPopover.innerHTML = '';
   }
 
+  async function switchGoogleAccount() {
+    closeModal();
+    closeTopPopover();
+    await logout();
+    await startLogin('auto');
+  }
+
+  function renderAvatarLgHtml(auth) {
+    const authed = Boolean(auth && auth.authenticated);
+    const identity = (auth && (auth.display_name || auth.email)) || '';
+    const letter = authed && identity ? identity.trim().charAt(0).toUpperCase() : 'G';
+    const src = authed ? resolveAvatarSrc(auth && auth.avatar_url) : null;
+    if (src) {
+      return (
+        '<span class="cd-avatar-lg">' +
+          '<img src="' + escapeHtml(src) + '" alt="" referrerpolicy="no-referrer" onerror="this.style.display=\'none\';this.nextElementSibling.style.display=\'\'">' +
+          '<span style="display:none">' + escapeHtml(letter) + '</span>' +
+        '</span>'
+      );
+    }
+    return '<span class="cd-avatar-lg">' + escapeHtml(letter) + '</span>';
+  }
+
   function renderAccountPopover() {
     closePopover();
     state.activeTopPopover = 'account';
@@ -1110,17 +1247,25 @@
     const badgeHtml = paidBadge
       ? '<span class="cd-tier-badge ' + paidBadge.cls + '">' + escapeHtml(paidBadge.label) + '</span>'
       : '';
+    const primaryLabel = authed
+      ? (auth.display_name || auth.email || 'Google Account')
+      : 'Not signed in';
     const subText = authed
-      ? (auth.quota_status && auth.quota_status.summary ? auth.quota_status.summary : 'Google Account synced')
+      ? (auth.email && auth.display_name
+          ? auth.email
+          : (auth.quota_status && auth.quota_status.summary ? auth.quota_status.summary : 'Google Account synced'))
       : 'Belum login';
 
     els.topPopover.innerHTML =
       '<div class="cd-acc-card">' +
-        '<div class="cd-acc-row">' +
-          '<span class="cd-acc-email">' + escapeHtml(authed ? (auth.email || auth.display_name || 'Google Account') : 'Not signed in') + '</span>' +
-          badgeHtml +
+        renderAvatarLgHtml(auth) +
+        '<div class="cd-acc-info">' +
+          '<div class="cd-acc-row">' +
+            '<span class="cd-acc-email">' + escapeHtml(primaryLabel) + '</span>' +
+            badgeHtml +
+          '</div>' +
+          '<span class="cd-acc-sub">' + escapeHtml(subText) + '</span>' +
         '</div>' +
-        '<span class="cd-acc-sub">' + escapeHtml(subText) + '</span>' +
       '</div>' +
       (authed
         ? '<button type="button" class="cd-pop-item" data-top-action="usage"><span class="cd-pop-main"><span class="cd-pop-title">View Usage (Models &amp; Quota)</span><span class="cd-pop-sub">Cek kuota mingguan, 5-jam &amp; reset timer</span></span></button>'
@@ -2031,13 +2176,16 @@
         ? '<div class="cd-md">' + renderMarkdown(turn.output) + '</div>'
         : '';
 
-      const stderrTrim = (turn.stderr || '').trim();
+      const stderrTrim = cleanCliErrorText(turn.stderr || '');
+      const stderrVerifyUrl = extractVerifyUrlFromText(stderrTrim);
       const stderrHtml = stderrTrim && (turn.status !== 'completed' || !turn.output)
-        ? '<pre class="cd-stderr">' + escapeHtml(stderrTrim) + '</pre>'
+        ? (stderrVerifyUrl || /eligibility check failed|not eligible/i.test(stderrTrim)
+            ? renderErrorOrVerifyHtml(stderrTrim, stderrVerifyUrl)
+            : '<pre class="cd-stderr">' + escapeHtml(stderrTrim) + '</pre>')
         : '';
 
       const errorsHtml = turn.errors
-        .map((err) => '<div class="cd-error-note">' + escapeHtml(err) + '</div>')
+        .map((err) => renderErrorOrVerifyHtml(err, null))
         .join('');
 
       const filesHtml = turn.files.length > 0
@@ -2085,7 +2233,7 @@
     closePopover();
     closeTopPopover();
     state.usageLoading = true;
-    renderUsageModal(null, null);
+    renderUsageModal(null, null, null);
 
     try {
       const suffix = forceRefresh ? '?refresh=true' : '';
@@ -2093,24 +2241,29 @@
       const data = await resp.json().catch(() => ({}));
       state.usageLoading = false;
       if (!resp.ok) {
-        renderUsageModal(null, data.message || ('Gagal mengambil kuota (HTTP ' + resp.status + ')'));
+        renderUsageModal(
+          null,
+          data.message || ('Gagal mengambil kuota (HTTP ' + resp.status + ')'),
+          data.verify_url || null
+        );
+        refreshAuthStatus(false);
         return;
       }
       state.usageData = data;
-      renderUsageModal(data, null);
+      renderUsageModal(data, null, null);
       refreshAuthStatus(false);
     } catch (err) {
       state.usageLoading = false;
-      renderUsageModal(null, 'Gagal memuat Models & Quota: ' + err.message);
+      renderUsageModal(null, 'Gagal memuat Models & Quota: ' + err.message, null);
     }
   }
 
-  function renderUsageModal(report, errorMsg) {
+  function renderUsageModal(report, errorMsg, verifyUrl) {
     let bodyHtml = '';
     if (state.usageLoading && !report) {
       bodyHtml = '<div class="cd-diff-note"><span class="cd-spinner" style="margin-right:8px"></span>Fetching live Antigravity quotas…</div>';
     } else if (errorMsg) {
-      bodyHtml = '<div class="cd-usage-wrap"><div class="cd-error-note">' + escapeHtml(errorMsg) + '</div></div>';
+      bodyHtml = '<div class="cd-usage-wrap">' + renderErrorOrVerifyHtml(errorMsg, verifyUrl) + '</div>';
     } else if (report) {
       const accountLabel = report.account || (state.auth && state.auth.email) || 'Google Account';
       const paidBadge = formatPaidTierBadge(report.plan || (state.auth && state.auth.subscription_tier));
@@ -2167,10 +2320,13 @@
       bodyHtml =
         '<div class="cd-usage-wrap">' +
           '<div class="cd-usage-account">' +
-            '<div class="cd-usage-acc-left">' +
-              '<span class="cd-usage-acc-label">Account</span>' +
-              '<span class="cd-usage-acc-email">' + escapeHtml(accountLabel) + '</span>' +
-              creditsHtml +
+            '<div class="cd-usage-acc-main">' +
+              renderAvatarLgHtml(state.auth) +
+              '<div class="cd-usage-acc-left">' +
+                '<span class="cd-usage-acc-label">Account</span>' +
+                '<span class="cd-usage-acc-email">' + escapeHtml(accountLabel) + '</span>' +
+                creditsHtml +
+              '</div>' +
             '</div>' +
             badgeHtml +
           '</div>' +
@@ -2652,10 +2808,30 @@
       const fileCard = e.target.closest('[data-diff-path]');
       if (fileCard) {
         openDiffViewer(fileCard.getAttribute('data-diff-path'));
+        return;
+      }
+      const verifyBtn = e.target.closest('[data-open-verify-url]');
+      if (verifyBtn) {
+        openExternalUrl(verifyBtn.getAttribute('data-open-verify-url'));
+        return;
+      }
+      const switchBtn = e.target.closest('[data-switch-google-account]');
+      if (switchBtn) {
+        switchGoogleAccount();
       }
     });
 
     els.modalRoot.addEventListener('click', (e) => {
+      const verifyBtn = e.target.closest('[data-open-verify-url]');
+      if (verifyBtn) {
+        openExternalUrl(verifyBtn.getAttribute('data-open-verify-url'));
+        return;
+      }
+      const switchBtn = e.target.closest('[data-switch-google-account]');
+      if (switchBtn) {
+        switchGoogleAccount();
+        return;
+      }
       if (e.target === els.modalRoot || e.target.closest('[data-close-modal]')) {
         closeModal();
       }

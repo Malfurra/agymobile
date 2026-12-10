@@ -1728,7 +1728,18 @@ async fn pump_stream<R>(
             }
         };
 
-        let text = String::from_utf8_lossy(&buf[..read]).into_owned();
+        let mut text = String::from_utf8_lossy(&buf[..read]).into_owned();
+        if stream_name == "stderr"
+            && (text.contains("logging before google.Init:")
+                || text.contains("server_zerog.go:")
+                || text.trim_start().starts_with("Initialized Android local timezone"))
+        {
+            let cleaned = crate::auth::clean_agy_error_text(&text);
+            if cleaned.is_empty() {
+                continue;
+            }
+            text = format!("{cleaned}\n");
+        }
         if parse_structured {
             match parse_stream_line(&text, &workspace_dir, &mut parse_state) {
                 StreamLineAction::Events(events) => {

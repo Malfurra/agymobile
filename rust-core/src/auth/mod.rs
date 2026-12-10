@@ -9,7 +9,10 @@ use axum::{
     routing::{get, post},
     Json, Router,
 };
-use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
+use base64::{
+    engine::general_purpose::{STANDARD, STANDARD_NO_PAD, URL_SAFE_NO_PAD},
+    Engine as _,
+};
 use rand::{rngs::OsRng, RngCore};
 use reqwest::Client;
 use serde::{Deserialize, Serialize};
@@ -18,6 +21,7 @@ use sha2::{Digest, Sha256};
 use std::{
     collections::HashMap,
     fmt, fs,
+    path::{Path, PathBuf},
     process::Stdio,
     sync::Arc,
     time::{Duration, Instant, SystemTime},
@@ -44,6 +48,9 @@ const CLI_HANDSHAKE_URL_TIMEOUT_SECS: u64 = 15;
 const CLI_STATUS_TIMEOUT_SECS: u64 = 12;
 const ACP_INIT_TIMEOUT_SECS: u64 = 10;
 const ACP_LOGOUT_TIMEOUT_SECS: u64 = 6;
+const AVATAR_TIMEOUT_SECS: u64 = 10;
+const MAX_AVATAR_BYTES: usize = 2 * 1024 * 1024;
+const GOOGLE_USERINFO_URL: &str = "https://www.googleapis.com/oauth2/v2/userinfo";
 pub const NATIVE_AGY_AUTH_TYPE: &str = "antigravity_native_oauth";
 
 #[derive(Debug, Error)]
@@ -66,11 +73,16 @@ pub enum AuthError {
     TokenExchangeFailed(String),
     #[error("Subscription account inactive: {0}")]
     SubscriptionInactive(String),
+    #[error("{message}")]
+    EligibilityRequired {
+        message: String,
+        verify_url: Option<String>,
+    },
     #[error("Subscription credentials payload is invalid: {0}")]
     InvalidCredentials(String),
     #[error("Antigravity CLI browser login handshake failed: {0}")]
     CliHandshakeFailed(String),
-    #[error("Internal auth error: {0}")]
+    #[error("{0}")]
     Internal(String),
 }
 
@@ -86,6 +98,7 @@ impl AuthError {
             Self::MissingCode => "MISSING_AUTH_CODE",
             Self::TokenExchangeFailed(_) => "TOKEN_EXCHANGE_FAILED",
             Self::SubscriptionInactive(_) => "SUBSCRIPTION_INACTIVE",
+            Self::EligibilityRequired { .. } => "ELIGIBILITY_REQUIRED",
             Self::InvalidCredentials(_) => "INVALID_CREDENTIALS",
             Self::CliHandshakeFailed(_) => "CLI_HANDSHAKE_FAILED",
             Self::Internal(_) => "AUTH_INTERNAL_ERROR",
@@ -95,7 +108,9 @@ impl AuthError {
     pub fn status_code(&self) -> StatusCode {
         match self {
             Self::NotAuthenticated | Self::RefreshRejected(_) => StatusCode::UNAUTHORIZED,
-            Self::SubscriptionInactive(_) => StatusCode::FORBIDDEN,
+            Self::SubscriptionInactive(_) | Self::EligibilityRequired { .. } => {
+                StatusCode::FORBIDDEN
+            }
             Self::InvalidRedirectUri(_)
             | Self::InvalidState
             | Self::ProviderDenied { .. }
@@ -110,15 +125,23 @@ impl AuthError {
 
 impl IntoResponse for AuthError {
     fn into_response(self) -> Response {
-        (
-            self.status_code(),
-            [(header::CACHE_CONTROL, "no-store")],
-            Json(json!({
-                "code": self.code(),
-                "message": self.to_string()
-            })),
-        )
-            .into_response()
+        let status = self.status_code();
+        let code = self.code();
+        let body = match &self {
+            Self::EligibilityRequired {
+                message,
+                verify_url,
+            } => json!({
+                "code": code,
+                "message": message,
+                "verify_url": verify_url,
+            }),
+            _ => json!({
+                "code": code,
+                "message": self.to_string(),
+            }),
+        };
+        (status, [(header::CACHE_CONTROL, "no-store")], Json(body)).into_response()
     }
 }
 
@@ -174,6 +197,8 @@ pub struct StoredCredentials {
     pub email: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub display_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub avatar_url: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub subscription_tier: Option<String>,
     #[serde(default)]
@@ -247,6 +272,8 @@ pub struct AuthStatus {
     pub email: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub display_name: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub avatar_url: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub subscription_tier: Option<String>,
     pub quota_status: QuotaStatus,
@@ -370,9 +397,18 @@ struct AccountClaims {
     subject: Option<String>,
     email: Option<String>,
     display_name: Option<String>,
+    avatar_url: Option<String>,
     subscription_tier: Option<String>,
     subscription_active: Option<bool>,
     quota_status: Option<QuotaStatus>,
+}
+
+#[derive(Clone)]
+struct CachedAvatar {
+    source_url: String,
+    content_type: String,
+    bytes: Vec<u8>,
+    tag: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -418,7 +454,9 @@ pub struct UsageQuery {
 pub struct AuthManager {
     config: Arc<EngineConfig>,
     http: Client,
+    avatar_http: Client,
     state: RwLock<AuthStateInner>,
+    avatar_cache: RwLock<Option<CachedAvatar>>,
     pending: Mutex<HashMap<String, PendingAuthSession>>,
     refresh_lock: Mutex<()>,
     cli_login_child: Mutex<Option<Child>>,
@@ -436,6 +474,13 @@ impl AuthManager {
             .build()
             .map_err(|e| AuthError::Internal(format!("Failed to initialize HTTP client: {e}")))?;
 
+        let avatar_http = Client::builder()
+            .timeout(Duration::from_secs(AVATAR_TIMEOUT_SECS))
+            .redirect(reqwest::redirect::Policy::limited(5))
+            .user_agent("CodeDroid/0.1.0")
+            .build()
+            .map_err(|e| AuthError::Internal(format!("Failed to initialize avatar client: {e}")))?;
+
         let (mut credentials, mut credentials_mtime, last_error) =
             load_credentials_from_disk(&config.agy_credentials_path);
         if config.is_native_agy()
@@ -448,17 +493,20 @@ impl AuthManager {
             credentials = None;
             credentials_mtime = None;
         }
+        let cached_avatar = load_cached_avatar_from_disk(&config.agy_config_dir);
         let (logout_tx, _) = watch::channel(0u64);
 
         Ok(Self {
             config,
             http,
+            avatar_http,
             state: RwLock::new(AuthStateInner {
                 credentials,
                 credentials_mtime,
                 requires_reauth: false,
                 last_error,
             }),
+            avatar_cache: RwLock::new(cached_avatar),
             pending: Mutex::new(HashMap::new()),
             refresh_lock: Mutex::new(()),
             cli_login_child: Mutex::new(None),
@@ -976,6 +1024,8 @@ impl AuthManager {
             self.logout_native_agy().await;
         }
         *self.usage_cache.lock().await = None;
+        *self.avatar_cache.write().await = None;
+        clear_cached_avatar_files(&self.config.agy_config_dir);
 
         shred_and_remove_file(&self.config.agy_credentials_path)
             .map_err(|e| AuthError::Internal(format!("Failed to erase credentials file: {e}")))?;
@@ -1141,6 +1191,7 @@ impl AuthManager {
                 .email
                 .or_else(|| previous.and_then(|p| p.email.clone())),
             display_name: previous.and_then(|p| p.display_name.clone()),
+            avatar_url: previous.and_then(|p| p.avatar_url.clone()),
             subscription_tier: token_resp
                 .subscription_tier
                 .or_else(|| previous.and_then(|p| p.subscription_tier.clone())),
@@ -1555,6 +1606,9 @@ impl AuthManager {
             display_name: claims
                 .display_name
                 .or_else(|| existing.as_ref().and_then(|c| c.display_name.clone())),
+            avatar_url: claims
+                .avatar_url
+                .or_else(|| existing.as_ref().and_then(|c| c.avatar_url.clone())),
             subscription_tier: claims
                 .subscription_tier
                 .and_then(|t| normalize_paid_tier_name(&t))
@@ -1592,6 +1646,10 @@ impl AuthManager {
         }
 
         let _ = self.ensure_valid_session().await?;
+
+        // Refresh Google profile (email, name, profile picture) before querying usage
+        // so real avatar & identity stay synced even if usage returns an eligibility challenge.
+        self.sync_google_profile().await;
 
         if !self.config.is_native_agy() {
             let guard = self.state.read().await;
@@ -1658,14 +1716,31 @@ impl AuthManager {
                 let _ = shred_and_remove_file(&self.config.agy_credentials_path);
                 return Err(AuthError::NotAuthenticated);
             }
-            let detail = if !stderr_text.is_empty() {
+            let raw_detail = if !stderr_text.is_empty() && !stdout_text.is_empty() {
+                format!("{stdout_text}\n{stderr_text}")
+            } else if !stderr_text.is_empty() {
                 stderr_text
             } else if !stdout_text.is_empty() {
                 stdout_text
             } else {
                 format!("agy usage exited with status {}", output.status)
             };
-            return Err(AuthError::Internal(detail));
+            let cleaned = clean_agy_error_text(&raw_detail);
+            let verify_url = extract_verification_url(&raw_detail);
+            let lower_clean = cleaned.to_ascii_lowercase();
+            let is_eligibility = lower_clean.contains("eligibility check failed")
+                || lower_clean.contains("not eligible")
+                || lower_clean.contains("verify your account")
+                || verify_url
+                    .as_deref()
+                    .is_some_and(|u| u.contains("accounts.google.com"));
+            if is_eligibility {
+                return Err(AuthError::EligibilityRequired {
+                    message: cleaned,
+                    verify_url,
+                });
+            }
+            return Err(AuthError::Internal(cleaned));
         }
 
         Ok(stdout_text)
@@ -1690,6 +1765,7 @@ impl AuthManager {
                 subject: None,
                 email: None,
                 display_name: None,
+                avatar_url: None,
                 subscription_tier: None,
                 quota_status: QuotaStatus {
                     status: "active".to_string(),
@@ -1720,6 +1796,10 @@ impl AuthManager {
     }
 
     async fn sync_native_agy_status(&self) {
+        // Always sync Google profile (avatar, name, email) first so real PP & identity
+        // appear immediately even when account eligibility verification is pending.
+        self.sync_google_profile().await;
+
         let json_out = match self.run_native_usage_cmd(&["usage", "--json"]).await {
             Ok(out) => out,
             Err(_) => return,
@@ -1733,6 +1813,187 @@ impl AuthManager {
         }
         self.apply_usage_report_to_session(&report).await;
         *self.usage_cache.lock().await = Some((report, Instant::now()));
+    }
+
+    pub async fn sync_google_profile(&self) {
+        let current = self.state.read().await.credentials.clone();
+        let Some(mut creds) = current else {
+            return;
+        };
+
+        let mut hints = discover_native_google_profile_hints(
+            &self.config.home_dir,
+            &self.config.xdg_config_home,
+            &self.config.agy_credentials_path,
+        );
+
+        if hints.access_token.is_none() && creds.access_token.starts_with("ya29.") {
+            hints.access_token = Some(creds.access_token.clone());
+        }
+        if let Some(jwt) = creds.id_token.as_deref() {
+            if let Some(claims) = parse_jwt_claims(jwt) {
+                if hints.email.is_none() {
+                    hints.email = claims.email;
+                }
+                if hints.display_name.is_none() {
+                    hints.display_name = claims.display_name;
+                }
+                if hints.avatar_url.is_none() {
+                    hints.avatar_url = claims.avatar_url;
+                }
+            }
+        }
+
+        let needs_userinfo = hints.avatar_url.is_none()
+            || creds.avatar_url.is_none()
+            || creds.email.is_none()
+            || creds.display_name.is_none();
+        if needs_userinfo {
+            if let Some(ref access_token) = hints.access_token {
+                if let Some(info) = self.fetch_google_userinfo(access_token).await {
+                    if info.email.is_some() {
+                        hints.email = info.email;
+                    }
+                    if info.display_name.is_some() {
+                        hints.display_name = info.display_name;
+                    }
+                    if info.avatar_url.is_some() {
+                        hints.avatar_url = info.avatar_url;
+                    }
+                }
+            }
+        }
+
+        let mut changed = false;
+        if let Some(email) = hints.email.filter(|s| !s.is_empty()) {
+            if creds.email.as_deref() != Some(email.as_str()) {
+                creds.email = Some(email);
+                changed = true;
+            }
+        }
+        if let Some(name) = hints.display_name.filter(|s| !s.is_empty()) {
+            if creds.display_name.as_deref() != Some(name.as_str()) {
+                creds.display_name = Some(name);
+                changed = true;
+            }
+        }
+        if let Some(pic) = hints
+            .avatar_url
+            .filter(|u| is_allowed_google_avatar_url(u))
+            .map(|u| normalize_google_avatar_url(&u))
+        {
+            if creds.avatar_url.as_deref() != Some(pic.as_str()) {
+                creds.avatar_url = Some(pic);
+                changed = true;
+            }
+        }
+
+        let avatar_target = creds.avatar_url.clone();
+        if changed {
+            creds.updated_at_epoch = unix_now_secs();
+            let mtime = persist_credentials_to_disk(&self.config.agy_credentials_path, &creds)
+                .ok()
+                .flatten();
+            let mut guard = self.state.write().await;
+            guard.credentials = Some(creds);
+            guard.credentials_mtime = mtime;
+        }
+
+        if let Some(ref pic_url) = avatar_target {
+            self.ensure_avatar_cached(pic_url).await;
+        }
+    }
+
+    async fn fetch_google_userinfo(&self, access_token: &str) -> Option<AccountClaims> {
+        let resp = self
+            .http
+            .get(GOOGLE_USERINFO_URL)
+            .bearer_auth(access_token)
+            .header(header::ACCEPT, "application/json")
+            .timeout(Duration::from_secs(AVATAR_TIMEOUT_SECS))
+            .send()
+            .await
+            .ok()?;
+        if !resp.status().is_success() {
+            return None;
+        }
+        let val: serde_json::Value = resp.json().await.ok()?;
+        Some(extract_claims_from_value(&val))
+    }
+
+    async fn ensure_avatar_cached(&self, picture_url: &str) {
+        if !is_allowed_google_avatar_url(picture_url) {
+            return;
+        }
+        {
+            let guard = self.avatar_cache.read().await;
+            if let Some(existing) = guard.as_ref() {
+                if existing.source_url == picture_url && !existing.bytes.is_empty() {
+                    return;
+                }
+            }
+        }
+
+        let resp = match self
+            .avatar_http
+            .get(picture_url)
+            .header(header::ACCEPT, "image/webp,image/png,image/jpeg,image/*")
+            .send()
+            .await
+        {
+            Ok(r) if r.status().is_success() => r,
+            _ => return,
+        };
+
+        let content_type = resp
+            .headers()
+            .get(header::CONTENT_TYPE)
+            .and_then(|v| v.to_str().ok())
+            .map(|s| s.split(';').next().unwrap_or("image/jpeg").trim().to_string())
+            .filter(|s| s.starts_with("image/"))
+            .unwrap_or_else(|| "image/jpeg".to_string());
+
+        let Ok(bytes) = resp.bytes().await else {
+            return;
+        };
+        if bytes.is_empty() || bytes.len() > MAX_AVATAR_BYTES {
+            return;
+        }
+
+        let digest = Sha256::digest(&bytes);
+        let tag = hex::encode(&digest[..6]);
+        let cached = CachedAvatar {
+            source_url: picture_url.to_string(),
+            content_type,
+            bytes: bytes.to_vec(),
+            tag,
+        };
+        save_cached_avatar_to_disk(&self.config.agy_config_dir, &cached);
+        *self.avatar_cache.write().await = Some(cached);
+    }
+
+    pub async fn get_cached_avatar(&self) -> Option<(String, Vec<u8>)> {
+        {
+            let guard = self.avatar_cache.read().await;
+            if let Some(existing) = guard.as_ref() {
+                return Some((existing.content_type.clone(), existing.bytes.clone()));
+            }
+        }
+        let pic_url = self
+            .state
+            .read()
+            .await
+            .credentials
+            .as_ref()
+            .and_then(|c| c.avatar_url.clone());
+        if let Some(url) = pic_url {
+            self.ensure_avatar_cached(&url).await;
+            let guard = self.avatar_cache.read().await;
+            if let Some(existing) = guard.as_ref() {
+                return Some((existing.content_type.clone(), existing.bytes.clone()));
+            }
+        }
+        None
     }
 
     async fn logout_native_agy(&self) {
@@ -1843,11 +2104,24 @@ impl AuthManager {
                 let usable = creds.is_native_agy_session()
                     || !creds.is_expired_at(now, 0)
                     || creds.refresh_token.is_some();
+                let avatar_url = self
+                    .avatar_cache
+                    .try_read()
+                    .ok()
+                    .and_then(|g| g.as_ref().map(|a| format!("/api/auth/avatar?v={}", a.tag)))
+                    .or_else(|| {
+                        creds
+                            .avatar_url
+                            .as_ref()
+                            .filter(|u| is_allowed_google_avatar_url(u))
+                            .cloned()
+                    });
                 AuthStatus {
                     authenticated: usable,
                     requires_reauth: !usable || inner.requires_reauth,
                     email: creds.email.clone(),
                     display_name: creds.display_name.clone(),
+                    avatar_url,
                     subscription_tier: creds.subscription_tier.clone(),
                     quota_status: creds.quota_status.clone(),
                     expires_at_epoch: (creds.expires_at_epoch > 0).then_some(creds.expires_at_epoch),
@@ -1861,6 +2135,7 @@ impl AuthManager {
                 requires_reauth: inner.requires_reauth,
                 email: None,
                 display_name: None,
+                avatar_url: None,
                 subscription_tier: None,
                 quota_status: QuotaStatus {
                     status: "unauthenticated".to_string(),
@@ -1888,6 +2163,7 @@ pub fn protected_router(auth: Arc<AuthManager>) -> Router {
         .route("/api/auth/login", post(handle_login))
         .route("/api/auth/callback", post(handle_post_callback))
         .route("/api/auth/status", get(handle_status))
+        .route("/api/auth/avatar", get(handle_avatar))
         .route("/api/auth/usage", get(handle_usage))
         .route("/api/auth/refresh", post(handle_refresh))
         .route("/api/auth/logout", post(handle_logout))
@@ -1966,6 +2242,24 @@ async fn handle_status(
 ) -> Response {
     let status = auth.status(query.refresh_cli).await;
     ([(header::CACHE_CONTROL, "no-store")], Json(status)).into_response()
+}
+
+async fn handle_avatar(State(auth): State<Arc<AuthManager>>) -> Response {
+    match auth.get_cached_avatar().await {
+        Some((content_type, bytes)) => (
+            StatusCode::OK,
+            [
+                (header::CONTENT_TYPE, content_type),
+                (
+                    header::CACHE_CONTROL,
+                    "private, max-age=3600".to_string(),
+                ),
+            ],
+            bytes,
+        )
+            .into_response(),
+        None => StatusCode::NOT_FOUND.into_response(),
+    }
 }
 
 async fn handle_usage(
@@ -2060,6 +2354,7 @@ fn parse_flexible_credentials(raw_json: &str) -> Result<StoredCredentials, AuthE
         subject: claims.subject,
         email: claims.email,
         display_name: claims.display_name,
+        avatar_url: claims.avatar_url,
         subscription_tier: claims.subscription_tier,
         quota_status: claims.quota_status.unwrap_or_default(),
     })
@@ -2123,7 +2418,19 @@ fn extract_claims_from_value(value: &serde_json::Value) -> AccountClaims {
     AccountClaims {
         subject: string_field(account, &["sub", "subject", "id"]),
         email: string_field(account, &["email"]),
-        display_name: string_field(account, &["name", "display_name", "displayName"]),
+        display_name: string_field(account, &["name", "display_name", "displayName", "given_name"]),
+        avatar_url: string_field(
+            account,
+            &[
+                "picture",
+                "avatar_url",
+                "avatarUrl",
+                "photo_url",
+                "photoUrl",
+                "profile_picture_url",
+                "userProfilePictureUrl",
+            ],
+        ),
         subscription_tier: string_field(
             subscription,
             &["tier", "plan", "subscription_tier", "plan_name"],
@@ -2147,6 +2454,9 @@ fn merge_claims(creds: &mut StoredCredentials, claims: AccountClaims) -> Result<
     }
     if claims.display_name.is_some() {
         creds.display_name = claims.display_name;
+    }
+    if claims.avatar_url.is_some() {
+        creds.avatar_url = claims.avatar_url;
     }
     if claims.subscription_tier.is_some() {
         creds.subscription_tier = claims.subscription_tier;
@@ -2860,6 +3170,344 @@ fn extract_reset_clause(line: &str) -> Option<String> {
     (!slice.is_empty()).then(|| slice.to_string())
 }
 
+pub fn clean_agy_error_text(raw: &str) -> String {
+    let stripped = strip_ansi(raw);
+    let mut kept_lines: Vec<String> = Vec::new();
+
+    for raw_line in stripped.lines() {
+        let mut line = raw_line.trim().to_string();
+        if line.is_empty() {
+            continue;
+        }
+        // Strip internal glog startup noise e.g.
+        // "ERROR: logging before google.Init: I1210 08:52:48.970854 1 server_zerog.go:66] Initialized Android local timezone to Asia/Jakarta Error: ..."
+        if line.contains("logging before google.Init:") || line.contains("server_zerog.go:") {
+            if let Some(pos) = line.find("Error:") {
+                line = line[pos..].trim().to_string();
+            } else if line.contains("Initialized Android local timezone") {
+                continue;
+            }
+        }
+        if line.starts_with("Initialized Android local timezone") {
+            continue;
+        }
+        if let Some(rest) = line.strip_prefix("Error:") {
+            line = rest.trim().to_string();
+        }
+        if !line.is_empty() {
+            kept_lines.push(line);
+        }
+    }
+
+    let joined = kept_lines.join("\n").trim().to_string();
+    if joined.is_empty() {
+        stripped.trim().to_string()
+    } else {
+        joined
+    }
+}
+
+pub fn extract_verification_url(raw: &str) -> Option<String> {
+    let stripped = strip_ansi(raw);
+    let mut fallback_url: Option<String> = None;
+    for tok in stripped.split_whitespace() {
+        let clean = tok.trim_matches(|c: char| {
+            matches!(c, '"' | '\'' | '(' | ')' | '<' | '>' | ',' | ';' | '[' | ']' | '.')
+        });
+        if !clean.starts_with("https://") {
+            continue;
+        }
+        let Ok(parsed) = Url::parse(clean) else {
+            continue;
+        };
+        let host = parsed.host_str().unwrap_or("").to_ascii_lowercase();
+        let url_str: String = parsed.into();
+        if host == "accounts.google.com"
+            || host.ends_with(".google.com")
+            || host == "antigravity.google"
+            || host.ends_with(".antigravity.google")
+        {
+            return Some(url_str);
+        }
+        if fallback_url.is_none() {
+            fallback_url = Some(url_str);
+        }
+    }
+    fallback_url
+}
+
+#[derive(Default, Debug)]
+struct GoogleProfileHints {
+    access_token: Option<String>,
+    email: Option<String>,
+    display_name: Option<String>,
+    avatar_url: Option<String>,
+}
+
+fn is_allowed_google_avatar_url(raw: &str) -> bool {
+    let Ok(parsed) = Url::parse(raw.trim()) else {
+        return false;
+    };
+    if parsed.scheme() != "https" {
+        return false;
+    }
+    let Some(host) = parsed.host_str().map(|h| h.to_ascii_lowercase()) else {
+        return false;
+    };
+    host == "googleusercontent.com"
+        || host.ends_with(".googleusercontent.com")
+        || host == "google.com"
+        || host.ends_with(".google.com")
+}
+
+fn normalize_google_avatar_url(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if trimmed.contains("googleusercontent.com") && !trimmed.contains("=s") {
+        format!("{trimmed}=s96-c")
+    } else {
+        trimmed.to_string()
+    }
+}
+
+fn discover_native_google_profile_hints(
+    home_dir: &Path,
+    xdg_config_home: &Path,
+    own_creds_path: &Path,
+) -> GoogleProfileHints {
+    let mut hints = GoogleProfileHints::default();
+    let candidate_roots = [
+        home_dir.join(".gemini"),
+        home_dir.join(".antigravity"),
+        home_dir.join(".config"),
+        home_dir.join(".local/share"),
+        home_dir.join(".cache"),
+        xdg_config_home.to_path_buf(),
+    ];
+
+    let own_canon = fs::canonicalize(own_creds_path).ok();
+    let mut files: Vec<(SystemTime, PathBuf)> = Vec::new();
+    let mut visited_dirs = 0usize;
+
+    for root in candidate_roots {
+        if !root.is_dir() {
+            continue;
+        }
+        let mut stack = vec![(root, 0usize)];
+        while let Some((dir, depth)) = stack.pop() {
+            if depth > 4 || visited_dirs > 96 {
+                break;
+            }
+            visited_dirs += 1;
+            let Ok(entries) = fs::read_dir(&dir) else {
+                continue;
+            };
+            for entry in entries.flatten() {
+                let path = entry.path();
+                let Ok(ft) = entry.file_type() else {
+                    continue;
+                };
+                if ft.is_symlink() {
+                    continue;
+                }
+                let name = entry.file_name().to_string_lossy().to_ascii_lowercase();
+                if ft.is_dir() {
+                    if matches!(
+                        name.as_str(),
+                        "codedroid" | "node_modules" | ".git" | "logs" | "tmp" | "cache"
+                    ) {
+                        continue;
+                    }
+                    stack.push((path, depth + 1));
+                    continue;
+                }
+                if !ft.is_file() {
+                    continue;
+                }
+                if let Some(ref own) = own_canon {
+                    if fs::canonicalize(&path).ok().as_ref() == Some(own) {
+                        continue;
+                    }
+                }
+                let looks_auth = name.ends_with(".json")
+                    || name.contains("auth")
+                    || name.contains("token")
+                    || name.contains("cred")
+                    || name.contains("keyring")
+                    || name.contains("account");
+                if !looks_auth {
+                    continue;
+                }
+                let Ok(meta) = entry.metadata() else {
+                    continue;
+                };
+                if meta.len() == 0 || meta.len() > 512 * 1024 {
+                    continue;
+                }
+                let mtime = meta.modified().unwrap_or(SystemTime::UNIX_EPOCH);
+                files.push((mtime, path));
+            }
+        }
+    }
+
+    // Prefer the most recently modified credential files first.
+    files.sort_by(|a, b| b.0.cmp(&a.0));
+
+    for (_, path) in files.into_iter().take(48) {
+        let Ok(raw) = fs::read_to_string(&path) else {
+            continue;
+        };
+        let trimmed = raw.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        if let Ok(val) = serde_json::from_str::<serde_json::Value>(trimmed) {
+            extract_google_hints_from_value(&val, &mut hints, 0);
+        }
+        if hints.access_token.is_some()
+            && hints.avatar_url.is_some()
+            && hints.email.is_some()
+            && hints.display_name.is_some()
+        {
+            break;
+        }
+    }
+
+    hints
+}
+
+fn extract_google_hints_from_value(
+    val: &serde_json::Value,
+    hints: &mut GoogleProfileHints,
+    depth: usize,
+) {
+    if depth > 5 {
+        return;
+    }
+    match val {
+        serde_json::Value::Object(map) => {
+            for (k, v) in map {
+                let kl = k.to_ascii_lowercase();
+                if let Some(s) = v.as_str() {
+                    let st = s.trim();
+                    if st.is_empty() {
+                        continue;
+                    }
+                    if hints.access_token.is_none()
+                        && (kl == "access_token" || kl == "accesstoken" || kl == "token")
+                        && st.starts_with("ya29.")
+                    {
+                        hints.access_token = Some(st.to_string());
+                    } else if (kl == "id_token" || kl == "idtoken") && st.contains('.') {
+                        if let Some(claims) = parse_jwt_claims(st) {
+                            if hints.email.is_none() {
+                                hints.email = claims.email;
+                            }
+                            if hints.display_name.is_none() {
+                                hints.display_name = claims.display_name;
+                            }
+                            if hints.avatar_url.is_none() {
+                                hints.avatar_url = claims.avatar_url;
+                            }
+                        }
+                    } else if hints.avatar_url.is_none()
+                        && matches!(
+                            kl.as_str(),
+                            "picture" | "avatar_url" | "avatarurl" | "photo_url" | "profile_picture_url"
+                        )
+                        && is_allowed_google_avatar_url(st)
+                    {
+                        hints.avatar_url = Some(st.to_string());
+                    } else if hints.email.is_none()
+                        && matches!(kl.as_str(), "email" | "user_email" | "account")
+                        && st.contains('@')
+                    {
+                        hints.email = Some(st.to_string());
+                    } else if hints.display_name.is_none()
+                        && matches!(kl.as_str(), "name" | "display_name" | "displayname" | "given_name")
+                        && !st.contains('@')
+                    {
+                        hints.display_name = Some(st.to_string());
+                    } else if st.starts_with('{') && st.ends_with('}') {
+                        if let Ok(nested) = serde_json::from_str::<serde_json::Value>(st) {
+                            extract_google_hints_from_value(&nested, hints, depth + 1);
+                        }
+                    } else if st.len() >= 24 && st.len() <= 64 * 1024 && !st.contains(' ') {
+                        // `authstore.encodeValue` base64-encodes non-JSON payloads; decode safely.
+                        if let Some(decoded) = try_decode_base64_json(st) {
+                            extract_google_hints_from_value(&decoded, hints, depth + 1);
+                        }
+                    }
+                } else if v.is_object() || v.is_array() {
+                    extract_google_hints_from_value(v, hints, depth + 1);
+                }
+            }
+        }
+        serde_json::Value::Array(arr) => {
+            for item in arr.iter().take(32) {
+                extract_google_hints_from_value(item, hints, depth + 1);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn try_decode_base64_json(raw: &str) -> Option<serde_json::Value> {
+    let bytes = STANDARD
+        .decode(raw)
+        .or_else(|_| STANDARD_NO_PAD.decode(raw))
+        .or_else(|_| URL_SAFE_NO_PAD.decode(raw))
+        .ok()?;
+    if bytes.is_empty() || bytes[0] != b'{' {
+        return None;
+    }
+    serde_json::from_slice::<serde_json::Value>(&bytes).ok()
+}
+
+fn avatar_files(agy_config_dir: &Path) -> (PathBuf, PathBuf) {
+    (
+        agy_config_dir.join("avatar.img"),
+        agy_config_dir.join("avatar.meta"),
+    )
+}
+
+fn load_cached_avatar_from_disk(agy_config_dir: &Path) -> Option<CachedAvatar> {
+    let (img_path, meta_path) = avatar_files(agy_config_dir);
+    let meta_raw = fs::read_to_string(&meta_path).ok()?;
+    let meta: serde_json::Value = serde_json::from_str(&meta_raw).ok()?;
+    let source_url = meta.get("source_url")?.as_str()?.to_string();
+    let content_type = meta.get("content_type")?.as_str()?.to_string();
+    let tag = meta.get("tag")?.as_str()?.to_string();
+    let bytes = fs::read(&img_path).ok()?;
+    if bytes.is_empty() || bytes.len() > MAX_AVATAR_BYTES {
+        return None;
+    }
+    Some(CachedAvatar {
+        source_url,
+        content_type,
+        bytes,
+        tag,
+    })
+}
+
+fn save_cached_avatar_to_disk(agy_config_dir: &Path, cached: &CachedAvatar) {
+    let (img_path, meta_path) = avatar_files(agy_config_dir);
+    let _ = write_private_file(&img_path, &cached.bytes);
+    let meta = json!({
+        "source_url": cached.source_url,
+        "content_type": cached.content_type,
+        "tag": cached.tag,
+    });
+    if let Ok(encoded) = serde_json::to_vec(&meta) {
+        let _ = write_private_file(&meta_path, &encoded);
+    }
+}
+
+fn clear_cached_avatar_files(agy_config_dir: &Path) {
+    let (img_path, meta_path) = avatar_files(agy_config_dir);
+    let _ = shred_and_remove_file(&img_path);
+    let _ = shred_and_remove_file(&meta_path);
+}
+
 fn html_escape(input: &str) -> String {
     input
         .replace('&', "&amp;")
@@ -3036,6 +3684,37 @@ mod tests {
         assert_eq!(
             report.groups[0].limits[0].reset_text.as_deref(),
             Some("Resets in 5d")
+        );
+    }
+
+    #[test]
+    fn cleans_glog_noise_and_extracts_eligibility_verify_url() {
+        let raw = "ERROR: logging before google.Init: I1210 08:52:48.970854 1 server_zerog.go:66] Initialized Android local timezone to Asia/Jakarta Error: Eligibility check failed: Your current account is not eligible for Antigravity. Verify your account to continue. Please verify your account in your browser to continue: https://accounts.google.com/v3/signin/continue?plt=abc&sarp=1";
+        let cleaned = clean_agy_error_text(raw);
+        assert!(!cleaned.contains("logging before google.Init"));
+        assert!(!cleaned.contains("server_zerog.go"));
+        assert!(cleaned.starts_with("Eligibility check failed:"));
+        assert_eq!(
+            extract_verification_url(raw).as_deref(),
+            Some("https://accounts.google.com/v3/signin/continue?plt=abc&sarp=1")
+        );
+    }
+
+    #[test]
+    fn extracts_google_profile_hints_from_nested_and_base64_filestore() {
+        let inner = r#"{"access_token":"ya29.test_token_123","email":"yasin@gmail.com","name":"Muhammad Yasin","picture":"https://lh3.googleusercontent.com/a/test-photo"}"#;
+        let encoded = STANDARD.encode(inner.as_bytes());
+        let val = serde_json::json!({
+            "google_credentials": encoded
+        });
+        let mut hints = GoogleProfileHints::default();
+        extract_google_hints_from_value(&val, &mut hints, 0);
+        assert_eq!(hints.access_token.as_deref(), Some("ya29.test_token_123"));
+        assert_eq!(hints.email.as_deref(), Some("yasin@gmail.com"));
+        assert_eq!(hints.display_name.as_deref(), Some("Muhammad Yasin"));
+        assert_eq!(
+            hints.avatar_url.as_deref(),
+            Some("https://lh3.googleusercontent.com/a/test-photo")
         );
     }
 }
