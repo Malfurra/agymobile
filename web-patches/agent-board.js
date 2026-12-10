@@ -2894,10 +2894,635 @@
     wireResizeHandle();
   }
 
+  /* =========================================================================
+   * Real On-Device Run & Debug Workbench (HTML Live Preview + Node/Bash PTY)
+   * Hooks VS Code's Run & Debug Activity Bar icon, F5, and native ▶ Run key.
+   * ========================================================================= */
+  const runner = {
+    open: false,
+    targets: [],
+    selectedId: '',
+    mode: 'console',
+    running: false,
+    debugActive: false,
+    sessionId: null,
+    ws: null,
+    consoleText: '',
+    previewLogs: [],
+    previewUrl: '',
+    lastExitCode: null,
+    lastTargetLabel: '',
+    els: {}
+  };
+
+  function stripAnsiLite(str) {
+    return String(str || '').replace(/\x1b\[[0-9;?]*[ -/]*[@-~]/g, '').replace(/\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)/g, '');
+  }
+
+  function shellSingleQuote(str) {
+    return "'" + String(str || '').replace(/'/g, "'\\''") + "'";
+  }
+
+  function getActiveEditorFileRel() {
+    const ws = (getWorkspace() || '').replace(/\/+$/, '');
+    try {
+      if (window.monaco && window.monaco.editor && typeof window.monaco.editor.getEditors === 'function') {
+        const editors = window.monaco.editor.getEditors();
+        for (let i = 0; i < editors.length; i++) {
+          const model = editors[i] && typeof editors[i].getModel === 'function' ? editors[i].getModel() : null;
+          const uri = model && model.uri;
+          if (uri && uri.path) {
+            const p = String(uri.path);
+            if (ws && p.startsWith(ws + '/')) return p.slice(ws.length + 1);
+            return p.replace(/^\/+/, '');
+          }
+        }
+      }
+    } catch (_) {}
+    const tab = document.querySelector('.tabs-container .tab.active[data-resource-name], .tabs-container .tab.active .label-name');
+    if (tab) {
+      const name = (tab.getAttribute('data-resource-name') || tab.textContent || '').trim();
+      if (name && name.includes('.')) return name;
+    }
+    return '';
+  }
+
+  function buildRunnerDom() {
+    const drawer = document.createElement('aside');
+    drawer.id = 'cd-runner-drawer';
+    drawer.setAttribute('aria-label', 'Run and Debug');
+    drawer.innerHTML =
+      '<div class="cd-runner-head">' +
+        '<div class="cd-runner-title">' +
+          '<span>&#x25B6; Run &amp; Debug</span>' +
+          '<span class="cd-runner-status" id="cd-run-status">Idle</span>' +
+        '</div>' +
+        '<div class="cd-header-actions">' +
+          '<button type="button" class="cd-pill-btn" id="cd-run-launch-btn" title="Create .vscode/launch.json">launch.json</button>' +
+          '<button type="button" class="cd-icon-btn" id="cd-run-refresh-targets" title="Rescan workspace">&#x21bb;</button>' +
+          '<button type="button" class="cd-icon-btn" id="cd-run-close" aria-label="Close">&#x2715;</button>' +
+        '</div>' +
+      '</div>' +
+      '<div class="cd-runner-controls">' +
+        '<div class="cd-runner-row">' +
+          '<select class="cd-runner-select" id="cd-run-target" aria-label="Target file or configuration"></select>' +
+        '</div>' +
+        '<div class="cd-runner-row" id="cd-run-custom-row" style="display:none">' +
+          '<input type="text" class="cd-runner-input" id="cd-run-custom-cmd" placeholder="Command (e.g. node index.js, bash build.sh)" />' +
+        '</div>' +
+        '<div class="cd-runner-btns">' +
+          '<button type="button" class="cd-run-primary" id="cd-run-start">&#x25B6; Run</button>' +
+          '<button type="button" class="cd-run-debug" id="cd-run-debug-btn">&#x1F41E; Debug</button>' +
+          '<button type="button" class="cd-run-stop" id="cd-run-stop" disabled>&#x25A0; Stop</button>' +
+        '</div>' +
+      '</div>' +
+      '<div class="cd-runner-tabs">' +
+        '<button type="button" class="cd-runner-tab is-active" id="cd-run-tab-console">Console</button>' +
+        '<button type="button" class="cd-runner-tab" id="cd-run-tab-preview">Live Preview</button>' +
+        '<div style="flex:1"></div>' +
+        '<button type="button" class="cd-pill-btn" id="cd-run-clear" style="margin-bottom:6px">Clear</button>' +
+      '</div>' +
+      '<div class="cd-debug-stepbar is-hidden" id="cd-debug-stepbar">' +
+        '<button type="button" class="cd-step-btn" data-dbg-cmd="c">Cont (c)</button>' +
+        '<button type="button" class="cd-step-btn" data-dbg-cmd="n">Next (n)</button>' +
+        '<button type="button" class="cd-step-btn" data-dbg-cmd="s">Step (s)</button>' +
+        '<button type="button" class="cd-step-btn" data-dbg-cmd="o">Out (o)</button>' +
+        '<button type="button" class="cd-step-btn" data-dbg-cmd="bt">Stack (bt)</button>' +
+        '<button type="button" class="cd-step-btn" data-dbg-cmd="list(8)">List</button>' +
+      '</div>' +
+      '<div class="cd-runner-body">' +
+        '<div class="cd-runner-console-wrap" id="cd-run-console-wrap">' +
+          '<pre class="cd-runner-console" id="cd-run-console">Pilih file HTML, JS/TS, Bash, atau script di atas lalu tekan Run atau Debug.</pre>' +
+          '<form class="cd-runner-stdin" id="cd-run-stdin-form">' +
+            '<input type="text" class="cd-runner-input" id="cd-run-stdin" placeholder="Kirim input stdin atau perintah debugger…" autocomplete="off" />' +
+            '<button type="submit" class="cd-pill-btn">Send</button>' +
+          '</form>' +
+        '</div>' +
+        '<div class="cd-runner-preview-wrap is-hidden" id="cd-run-preview-wrap">' +
+          '<div class="cd-browser-bar">' +
+            '<button type="button" class="cd-pill-btn" id="cd-preview-reload">&#x21bb; Reload</button>' +
+            '<span class="cd-browser-path" id="cd-preview-url"></span>' +
+          '</div>' +
+          '<iframe class="cd-runner-iframe" id="cd-run-iframe" sandbox="allow-scripts allow-forms allow-modals allow-same-origin"></iframe>' +
+          '<div class="cd-preview-console" id="cd-preview-console"><div class="cd-preview-log">HTML Debug Console siap — console.log &amp; JS error akan tampil di sini.</div></div>' +
+        '</div>' +
+      '</div>' +
+      '<div class="cd-runner-footer-bar is-hidden" id="cd-run-fix-bar">' +
+        '<button type="button" class="cd-run-fix" id="cd-run-fix-btn">&#x2726; Perbaiki Error dengan Antigravity Agent</button>' +
+      '</div>';
+
+    document.body.appendChild(drawer);
+    runner.els = {
+      drawer,
+      status: document.getElementById('cd-run-status'),
+      target: document.getElementById('cd-run-target'),
+      customRow: document.getElementById('cd-run-custom-row'),
+      customCmd: document.getElementById('cd-run-custom-cmd'),
+      btnStart: document.getElementById('cd-run-start'),
+      btnDebug: document.getElementById('cd-run-debug-btn'),
+      btnStop: document.getElementById('cd-run-stop'),
+      btnLaunch: document.getElementById('cd-run-launch-btn'),
+      btnRefresh: document.getElementById('cd-run-refresh-targets'),
+      btnClose: document.getElementById('cd-run-close'),
+      tabConsole: document.getElementById('cd-run-tab-console'),
+      tabPreview: document.getElementById('cd-run-tab-preview'),
+      btnClear: document.getElementById('cd-run-clear'),
+      stepBar: document.getElementById('cd-debug-stepbar'),
+      consoleWrap: document.getElementById('cd-run-console-wrap'),
+      consolePre: document.getElementById('cd-run-console'),
+      stdinForm: document.getElementById('cd-run-stdin-form'),
+      stdinInput: document.getElementById('cd-run-stdin'),
+      previewWrap: document.getElementById('cd-run-preview-wrap'),
+      previewReload: document.getElementById('cd-preview-reload'),
+      previewUrl: document.getElementById('cd-preview-url'),
+      iframe: document.getElementById('cd-run-iframe'),
+      previewConsole: document.getElementById('cd-preview-console'),
+      fixBar: document.getElementById('cd-run-fix-bar'),
+      fixBtn: document.getElementById('cd-run-fix-btn')
+    };
+  }
+
+  function setRunnerTab(tab) {
+    runner.mode = tab === 'preview' ? 'preview' : 'console';
+    runner.els.tabConsole.classList.toggle('is-active', runner.mode === 'console');
+    runner.els.tabPreview.classList.toggle('is-active', runner.mode === 'preview');
+    runner.els.consoleWrap.classList.toggle('is-hidden', runner.mode !== 'console');
+    runner.els.previewWrap.classList.toggle('is-hidden', runner.mode !== 'preview');
+  }
+
+  function setRunnerStatus(text, kind) {
+    runner.els.status.textContent = text;
+    runner.els.status.className = 'cd-runner-status' + (kind ? ' is-' + kind : '');
+    runner.els.btnStop.disabled = !runner.running;
+    runner.els.stepBar.classList.toggle('is-hidden', !(runner.running && runner.debugActive));
+  }
+
+  function appendRunnerConsole(chunk) {
+    runner.consoleText += chunk;
+    if (runner.consoleText.length > 64000) {
+      runner.consoleText = runner.consoleText.slice(-48000);
+    }
+    runner.els.consolePre.textContent = runner.consoleText;
+    runner.els.consolePre.scrollTop = runner.els.consolePre.scrollHeight;
+  }
+
+  function renderPreviewLogs() {
+    if (runner.previewLogs.length === 0) {
+      runner.els.previewConsole.innerHTML = '<div class="cd-preview-log">HTML Debug Console siap — console.log &amp; JS error akan tampil di sini.</div>';
+      return;
+    }
+    runner.els.previewConsole.innerHTML = runner.previewLogs
+      .map((l) => '<div class="cd-preview-log is-' + escapeHtml(l.level) + '">[' + escapeHtml(l.level.toUpperCase()) + '] ' + escapeHtml(l.text) + '</div>')
+      .join('');
+    runner.els.previewConsole.scrollTop = runner.els.previewConsole.scrollHeight;
+  }
+
+  async function readWorkspaceTextFile(absPath) {
+    try {
+      const resp = await apiFetch('/api/fs/rpc', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ method: 'fs.readFile', params: { path: absPath, encoding: 'utf8' } })
+      });
+      const data = await resp.json().catch(() => null);
+      if (resp.ok && data && data.ok && data.result && typeof data.result.content === 'string') {
+        return data.result.content;
+      }
+    } catch (_) {}
+    return null;
+  }
+
+  async function scanRunnerTargets() {
+    const ws = (getWorkspace() || '').replace(/\/+$/, '');
+    const list = [];
+    const seen = new Set();
+
+    function pushTarget(item) {
+      if (seen.has(item.id)) return;
+      seen.add(item.id);
+      list.push(item);
+    }
+
+    const activeRel = getActiveEditorFileRel();
+    if (activeRel && /\.(html?|m?js|cjs|ts|sh)$/i.test(activeRel)) {
+      pushTarget({
+        id: 'file:' + activeRel,
+        kind: /\.(html?)$/i.test(activeRel) ? 'html' : 'file',
+        relPath: activeRel,
+        label: 'Active: ' + activeRel
+      });
+    }
+
+    if (ws) {
+      // 1. Check .vscode/launch.json
+      const launchRaw = await readWorkspaceTextFile(ws + '/.vscode/launch.json');
+      if (launchRaw) {
+        try {
+          const stripped = launchRaw.replace(/^\s*\/\/.*$/gm, '');
+          const parsed = JSON.parse(stripped);
+          const configs = Array.isArray(parsed.configurations) ? parsed.configurations : [];
+          configs.forEach((cfg, idx) => {
+            if (!cfg || typeof cfg !== 'object') return;
+            const prog = String(cfg.program || '').replace(/\$\{workspaceFolder\}\/?/g, '').replace(/\$\{file\}/g, activeRel || '');
+            const runtime = String(cfg.runtimeExecutable || 'node');
+            const args = Array.isArray(cfg.args) ? cfg.args.map(shellSingleQuote).join(' ') : '';
+            const cmd = prog ? (runtime + ' ' + shellSingleQuote(prog) + (args ? ' ' + args : '')) : '';
+            if (cmd) {
+              pushTarget({
+                id: 'launch:' + idx,
+                kind: 'command',
+                command: cmd,
+                relPath: prog,
+                label: 'launch.json: ' + (cfg.name || prog)
+              });
+            }
+          });
+        } catch (_) {}
+      }
+
+      // 2. Check package.json scripts
+      const pkgRaw = await readWorkspaceTextFile(ws + '/package.json');
+      if (pkgRaw) {
+        try {
+          const pkg = JSON.parse(pkgRaw);
+          if (pkg && pkg.scripts && typeof pkg.scripts === 'object') {
+            Object.keys(pkg.scripts).forEach((name) => {
+              pushTarget({
+                id: 'pkg:' + name,
+                kind: 'command',
+                command: String(pkg.scripts[name]),
+                label: 'script: ' + name + ' (' + String(pkg.scripts[name]).slice(0, 32) + ')'
+              });
+            });
+          }
+        } catch (_) {}
+      }
+
+      // 3. Scan workspace files via /api/agent/workspace-files
+      try {
+        const params = new URLSearchParams({ workspace: ws, limit: '30' });
+        const resp = await apiFetch('/api/agent/workspace-files?' + params.toString(), { method: 'GET' });
+        const data = await resp.json().catch(() => ({}));
+        const files = Array.isArray(data.files) ? data.files : [];
+        const runnable = files
+          .filter((f) => !f.is_dir && /\.(html?|m?js|cjs|ts|sh)$/i.test(f.relative_path || f.name || ''))
+          .sort((a, b) => {
+            const pa = /^(index\.html?|main\.(js|ts)|app\.(js|ts))$/i.test(a.name) ? 0 : 1;
+            const pb = /^(index\.html?|main\.(js|ts)|app\.(js|ts))$/i.test(b.name) ? 0 : 1;
+            return pa - pb || (a.relative_path || '').localeCompare(b.relative_path || '');
+          });
+        runnable.forEach((f) => {
+          const rel = f.relative_path || f.name;
+          pushTarget({
+            id: 'file:' + rel,
+            kind: /\.(html?)$/i.test(rel) ? 'html' : 'file',
+            relPath: rel,
+            label: (/\.(html?)$/i.test(rel) ? 'HTML: ' : 'File: ') + rel
+          });
+        });
+      } catch (_) {}
+    }
+
+    pushTarget({
+      id: 'custom',
+      kind: 'custom',
+      label: 'Custom command (node / bash / git)…'
+    });
+
+    runner.targets = list;
+    if (!runner.selectedId || !list.some((t) => t.id === runner.selectedId)) {
+      runner.selectedId = list[0].id;
+    }
+    runner.els.target.innerHTML = list
+      .map((t) => '<option value="' + escapeHtml(t.id) + '"' + (t.id === runner.selectedId ? ' selected' : '') + '>' + escapeHtml(t.label) + '</option>')
+      .join('');
+    runner.els.customRow.style.display = runner.selectedId === 'custom' ? '' : 'none';
+  }
+
+  function buildCommandForTarget(target, debugMode) {
+    if (!target) return null;
+    if (target.kind === 'custom') {
+      const cmd = (runner.els.customCmd.value || '').trim();
+      return cmd ? { type: 'pty', command: cmd, interactiveDebug: false } : null;
+    }
+    if (target.kind === 'command') {
+      return { type: 'pty', command: target.command, interactiveDebug: false };
+    }
+    if (target.kind === 'html') {
+      return { type: 'html', relPath: target.relPath, debug: Boolean(debugMode) };
+    }
+    const rel = target.relPath || '';
+    const q = shellSingleQuote(rel);
+    if (/\.sh$/i.test(rel)) {
+      return { type: 'pty', command: (debugMode ? 'bash -x ' : 'bash ') + q, interactiveDebug: false };
+    }
+    if (/\.ts$/i.test(rel)) {
+      return {
+        type: 'pty',
+        command: (debugMode ? 'node inspect --experimental-strip-types ' : 'node --experimental-strip-types --enable-source-maps ') + q,
+        interactiveDebug: Boolean(debugMode)
+      };
+    }
+    return {
+      type: 'pty',
+      command: (debugMode ? 'node inspect ' : 'node --enable-source-maps ') + q,
+      interactiveDebug: Boolean(debugMode)
+    };
+  }
+
+  async function stopRunnerProcess() {
+    if (runner.ws) {
+      try {
+        if (runner.ws.readyState === WebSocket.OPEN) {
+          runner.ws.send(JSON.stringify({ type: 'signal', signal: 'SIGINT' }));
+        }
+        runner.ws.close();
+      } catch (_) {}
+      runner.ws = null;
+    }
+    if (runner.sessionId) {
+      const sid = runner.sessionId;
+      runner.sessionId = null;
+      try {
+        await apiFetch('/api/pty/sessions/' + encodeURIComponent(sid), { method: 'DELETE' });
+      } catch (_) {}
+    }
+    runner.running = false;
+    runner.debugActive = false;
+    setRunnerStatus('Stopped', '');
+  }
+
+  async function startRunner(debugMode) {
+    const target = runner.targets.find((t) => t.id === runner.selectedId);
+    const plan = buildCommandForTarget(target, debugMode);
+    if (!plan) {
+      showToast('Pilih file atau masukkan command terlebih dahulu.', true);
+      return;
+    }
+
+    runner.els.fixBar.classList.add('is-hidden');
+    runner.lastExitCode = null;
+    runner.lastTargetLabel = target.label;
+
+    if (plan.type === 'html') {
+      await stopRunnerProcess();
+      const ws = getWorkspace() || '';
+      const cfg = window.__CODEDROID_CONFIG__ || {};
+      const tok = (bridge() && typeof bridge().getSessionToken === 'function' && bridge().getSessionToken()) || cfg.token || '';
+      const encodedRel = plan.relPath.split('/').map(encodeURIComponent).join('/');
+      const params = new URLSearchParams({ debug: '1', _t: String(Date.now()) });
+      if (ws) params.set('workspace', ws);
+      if (tok) params.set('token', tok);
+      const url = '/api/preview/' + encodedRel + '?' + params.toString();
+
+      runner.previewUrl = url;
+      runner.previewLogs = [];
+      renderPreviewLogs();
+      runner.els.previewUrl.textContent = plan.relPath;
+      runner.els.iframe.src = url;
+      setRunnerTab('preview');
+      setRunnerStatus(debugMode ? 'HTML Debug' : 'Live Preview', 'running');
+      return;
+    }
+
+    await stopRunnerProcess();
+    setRunnerTab('console');
+    runner.consoleText = '$ ' + plan.command + '\n';
+    runner.els.consolePre.textContent = runner.consoleText;
+
+    const sid = 'run-' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
+    try {
+      const resp = await apiFetch('/api/pty/sessions', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          session_id: sid,
+          cwd: getWorkspace() || undefined,
+          cols: 80,
+          rows: 26,
+          command: plan.command
+        })
+      });
+      const info = await resp.json().catch(() => ({}));
+      if (!resp.ok) {
+        appendRunnerConsole('\n[Error] ' + (info.message || ('HTTP ' + resp.status)) + '\n');
+        setRunnerStatus('Failed', 'error');
+        runner.els.fixBar.classList.remove('is-hidden');
+        return;
+      }
+
+      runner.sessionId = info.session_id || sid;
+      runner.running = true;
+      runner.debugActive = Boolean(plan.interactiveDebug);
+      setRunnerStatus(plan.interactiveDebug ? 'Debugging' : 'Running', 'running');
+
+      const wsUrl = buildWsUrl('/ws/pty/' + encodeURIComponent(runner.sessionId), { replay: 'true' });
+      const ws = new WebSocket(wsUrl);
+      ws.binaryType = 'arraybuffer';
+      runner.ws = ws;
+      const decoder = new TextDecoder('utf-8', { fatal: false });
+
+      ws.onmessage = (evt) => {
+        if (evt.data instanceof ArrayBuffer) {
+          const text = stripAnsiLite(decoder.decode(evt.data, { stream: true }));
+          if (text) appendRunnerConsole(text);
+          return;
+        }
+        try {
+          const msg = JSON.parse(evt.data);
+          if (msg.type === 'exit') {
+            runner.running = false;
+            runner.debugActive = false;
+            runner.lastExitCode = msg.exit_code;
+            const ok = msg.exit_code === 0 || msg.exit_code == null;
+            appendRunnerConsole('\n--- Process exited with code ' + (msg.exit_code == null ? '?' : msg.exit_code) + ' ---\n');
+            setRunnerStatus(ok ? 'Exited (0)' : ('Exit ' + msg.exit_code), ok ? '' : 'error');
+            if (!ok) {
+              runner.els.fixBar.classList.remove('is-hidden');
+            }
+          }
+        } catch (_) {}
+      };
+
+      ws.onclose = () => {
+        if (runner.ws === ws) runner.ws = null;
+        if (runner.running) {
+          runner.running = false;
+          runner.debugActive = false;
+          setRunnerStatus('Done', '');
+        }
+      };
+    } catch (err) {
+      appendRunnerConsole('\n[Error] ' + err.message + '\n');
+      setRunnerStatus('Error', 'error');
+      runner.els.fixBar.classList.remove('is-hidden');
+    }
+  }
+
+  function sendRunnerInput(text) {
+    if (!runner.ws || runner.ws.readyState !== WebSocket.OPEN) return;
+    runner.ws.send(JSON.stringify({ type: 'input', data: text + '\n' }));
+  }
+
+  async function createLaunchJson() {
+    const ws = (getWorkspace() || '').replace(/\/+$/, '');
+    if (!ws) return;
+    const activeRel = getActiveEditorFileRel() || 'index.js';
+    const launchObj = {
+      version: '0.2.0',
+      configurations: [
+        {
+          type: 'node',
+          request: 'launch',
+          name: 'Run ' + basename(activeRel),
+          runtimeExecutable: /\.sh$/i.test(activeRel) ? 'bash' : 'node',
+          program: '${workspaceFolder}/' + activeRel,
+          args: []
+        }
+      ]
+    };
+    try {
+      await apiFetch('/api/fs/rpc', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ method: 'fs.mkdir', params: { path: ws + '/.vscode', recursive: true } })
+      });
+      const resp = await apiFetch('/api/fs/rpc', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          method: 'fs.writeFile',
+          params: {
+            path: ws + '/.vscode/launch.json',
+            content: JSON.stringify(launchObj, null, 2) + '\n',
+            encoding: 'utf8',
+            create: true,
+            overwrite: true,
+            atomic: true
+          }
+        })
+      });
+      if (resp.ok) {
+        showToast('.vscode/launch.json dibuat.', false);
+        await scanRunnerTargets();
+      }
+    } catch (err) {
+      showToast('Gagal membuat launch.json: ' + err.message, true);
+    }
+  }
+
+  function setRunnerOpen(nextOpen, opts) {
+    runner.open = Boolean(nextOpen);
+    if (runner.open && state.open) {
+      setOpen(false);
+    }
+    runner.els.drawer.classList.toggle('is-open', runner.open);
+    if (runner.open) {
+      scanRunnerTargets().then(() => {
+        if (opts && opts.autoRun) {
+          startRunner(Boolean(opts.debug));
+        }
+      });
+    }
+  }
+
+  function wireRunner() {
+    const r = runner.els;
+    r.btnClose.addEventListener('click', () => setRunnerOpen(false));
+    r.btnRefresh.addEventListener('click', () => scanRunnerTargets());
+    r.btnLaunch.addEventListener('click', () => createLaunchJson());
+    r.btnStart.addEventListener('click', () => startRunner(false));
+    r.btnDebug.addEventListener('click', () => startRunner(true));
+    r.btnStop.addEventListener('click', () => stopRunnerProcess());
+    r.tabConsole.addEventListener('click', () => setRunnerTab('console'));
+    r.tabPreview.addEventListener('click', () => setRunnerTab('preview'));
+    r.btnClear.addEventListener('click', () => {
+      if (runner.mode === 'preview') {
+        runner.previewLogs = [];
+        renderPreviewLogs();
+      } else {
+        runner.consoleText = '';
+        r.consolePre.textContent = '';
+      }
+    });
+    r.previewReload.addEventListener('click', () => {
+      if (!runner.previewUrl) return;
+      runner.previewLogs = [];
+      renderPreviewLogs();
+      const base = runner.previewUrl.replace(/&_t=\d+/, '');
+      runner.previewUrl = base + '&_t=' + Date.now();
+      r.iframe.src = runner.previewUrl;
+    });
+    r.target.addEventListener('change', () => {
+      runner.selectedId = r.target.value;
+      r.customRow.style.display = runner.selectedId === 'custom' ? '' : 'none';
+    });
+    r.stdinForm.addEventListener('submit', (e) => {
+      e.preventDefault();
+      const val = r.stdinInput.value;
+      r.stdinInput.value = '';
+      sendRunnerInput(val);
+    });
+    r.stepBar.addEventListener('click', (e) => {
+      const btn = e.target.closest('[data-dbg-cmd]');
+      if (btn) sendRunnerInput(btn.getAttribute('data-dbg-cmd'));
+    });
+    r.fixBtn.addEventListener('click', () => {
+      const errSnippet = runner.mode === 'preview'
+        ? runner.previewLogs.filter((l) => l.level === 'error').map((l) => l.text).join('\n')
+        : runner.consoleText.slice(-3000);
+      setRunnerOpen(false);
+      setOpen(true);
+      els.prompt.value = 'Tolong perbaiki error saat menjalankan ' + (runner.lastTargetLabel || 'kode ini') + ':\n\n```\n' + errSnippet.trim() + '\n```';
+      autoSizeTextarea();
+      els.prompt.focus();
+    });
+
+    // Listen to live HTML Preview console.log / JS error messages
+    window.addEventListener('message', (e) => {
+      if (e.origin !== window.location.origin || !e.data || !e.data.__cdPreviewLog) return;
+      const lvl = String(e.data.level || 'log');
+      runner.previewLogs.push({ level: lvl, text: String(e.data.text || '') });
+      if (runner.previewLogs.length > 200) runner.previewLogs.shift();
+      renderPreviewLogs();
+      if (lvl === 'error') {
+        runner.els.fixBar.classList.remove('is-hidden');
+      }
+    });
+
+    // Intercept VS Code's built-in Run and Debug Activity Bar icon & empty debug CTA
+    document.addEventListener('click', (e) => {
+      const el = e.target && e.target.closest
+        ? e.target.closest('.part.activitybar a.codicon-debug-alt, .part.activitybar [aria-label*="Run and Debug"], .part.sidebar .welcome-view-content a.monaco-button')
+        : null;
+      if (!el) return;
+      const label = ((el.getAttribute('aria-label') || el.textContent || '') + ' ' + (el.className || '')).toLowerCase();
+      if (label.includes('debug') || label.includes('run and debug') || label.includes('codicon-debug')) {
+        setRunnerOpen(true);
+      }
+    }, true);
+
+    // Keyboard shortcut F5 / Ctrl+F5
+    window.addEventListener('keydown', (e) => {
+      if (e.key === 'F5') {
+        e.preventDefault();
+        setRunnerOpen(true, { autoRun: true, debug: !e.ctrlKey });
+      }
+    });
+
+    window.addEventListener('codedroid:runner-toggle', (e) => {
+      const d = e.detail || {};
+      if (typeof d.open === 'boolean') setRunnerOpen(d.open, d);
+      else setRunnerOpen(!runner.open, d);
+    });
+  }
+
   function init() {
     loadSavedThreads();
     buildDom();
+    buildRunnerDom();
     wireEvents();
+    wireRunner();
     watchActivityBar();
     updateModelLabel();
     updateModeLabel();

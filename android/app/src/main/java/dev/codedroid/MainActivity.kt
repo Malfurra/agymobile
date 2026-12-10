@@ -305,8 +305,10 @@ class MainActivity : AppCompatActivity() {
 
     private fun buildAccessoryKeybar(surfaceColor: Int, fgColor: Int, accentColor: Int): View {
         val keyBg = ContextCompat.getColor(this, R.color.cd_key)
+        val runColor = Color.parseColor("#16A34A")
         val specs = listOf(
             KeySpec("Agent", action = "agent"),
+            KeySpec("Run", action = "run"),
             KeySpec("Esc", key = "Escape", code = "Escape", keyCode = 27),
             KeySpec("Tab", key = "Tab", code = "Tab", keyCode = 9),
             KeySpec("Ctrl", modifier = "ctrl"),
@@ -339,30 +341,41 @@ class MainActivity : AppCompatActivity() {
         val row = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            setPadding(dp(6), dp(5), dp(6), dp(5))
+            setPadding(dp(8), dp(6), dp(8), dp(6))
         }
 
         for (spec in specs) {
             val isAgent = spec.action == "agent"
+            val isRun = spec.action == "run"
             val isArrow = spec.arrowDir != null
+            val chipBg = when {
+                isAgent -> accentColor
+                isRun -> runColor
+                else -> keyBg
+            }
             val chip = TextView(this).apply {
                 text = spec.label
-                setTextColor(if (isAgent) Color.WHITE else fgColor)
-                setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
-                typeface = if (spec.modifier != null || isAgent) Typeface.DEFAULT_BOLD else Typeface.MONOSPACE
+                setTextColor(if (isAgent || isRun) Color.WHITE else fgColor)
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
+                typeface = if (spec.modifier != null || isAgent || isRun) Typeface.DEFAULT_BOLD else Typeface.MONOSPACE
                 gravity = Gravity.CENTER
-                minWidth = dp(if (isArrow || spec.label.length == 1) 34 else 46)
-                minimumHeight = dp(32)
-                setPadding(dp(if (isArrow) 8 else 9), dp(4), dp(if (isArrow) 8 else 9), dp(4))
-                background = roundedDrawable(if (isAgent) accentColor else keyBg, dp(6).toFloat())
+                minWidth = dp(if (isArrow || spec.label.length == 1) 38 else 50)
+                minimumHeight = dp(38)
+                setPadding(dp(if (isArrow) 10 else 11), dp(6), dp(if (isArrow) 10 else 11), dp(6))
+                background = roundedDrawable(chipBg, dp(8).toFloat())
                 if (isAgent) {
-                    val spark = SparkleKeyDrawable(Color.WHITE, dp(13))
-                    spark.setBounds(0, 0, dp(13), dp(13))
+                    val spark = SparkleKeyDrawable(Color.WHITE, dp(14))
+                    spark.setBounds(0, 0, dp(14), dp(14))
                     setCompoundDrawables(spark, null, null, null)
                     compoundDrawablePadding = dp(5)
+                } else if (isRun) {
+                    val play = PlayKeyDrawable(Color.WHITE, dp(12))
+                    play.setBounds(0, 0, dp(12), dp(12))
+                    setCompoundDrawables(play, null, null, null)
+                    compoundDrawablePadding = dp(5)
                 } else if (isArrow) {
-                    val arrow = ArrowKeyDrawable(spec.arrowDir!!, fgColor, dp(14))
-                    arrow.setBounds(0, 0, dp(14), dp(14))
+                    val arrow = ArrowKeyDrawable(spec.arrowDir!!, fgColor, dp(16))
+                    arrow.setBounds(0, 0, dp(16), dp(16))
                     setCompoundDrawables(arrow, null, null, null)
                     contentDescription = spec.key
                 }
@@ -372,9 +385,9 @@ class MainActivity : AppCompatActivity() {
             }
             val lp = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT,
-                dp(32)
+                dp(38)
             ).apply {
-                marginEnd = dp(5)
+                marginEnd = dp(6)
             }
             if (spec.modifier != null) {
                 stickyButtons[spec.modifier] = chip
@@ -402,6 +415,9 @@ class MainActivity : AppCompatActivity() {
         when {
             spec.action == "agent" -> {
                 dispatchJs("window.__CODEDROID_BRIDGE__ && window.__CODEDROID_BRIDGE__.toggleAgentBoard();")
+            }
+            spec.action == "run" -> {
+                dispatchJs("window.__CODEDROID_BRIDGE__ && window.__CODEDROID_BRIDGE__.toggleRunnerBoard();")
             }
             spec.action == "storage" -> {
                 requestStorageAccess()
@@ -740,6 +756,46 @@ class MainActivity : AppCompatActivity() {
                     path.lineTo(cx, cy + r)
                     path.lineTo(cx + head, cy + r - head)
                 }
+            }
+            canvas.drawPath(path, paint)
+        }
+
+        override fun setAlpha(alpha: Int) {
+            paint.alpha = alpha
+        }
+
+        override fun setColorFilter(colorFilter: ColorFilter?) {
+            paint.colorFilter = colorFilter
+        }
+
+        @Deprecated("Deprecated in Java")
+        override fun getOpacity(): Int = PixelFormat.TRANSLUCENT
+    }
+
+    private class PlayKeyDrawable(
+        color: Int,
+        private val sizePx: Int
+    ) : Drawable() {
+        private val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            this.color = color
+            style = Paint.Style.FILL
+        }
+
+        override fun getIntrinsicWidth(): Int = sizePx
+        override fun getIntrinsicHeight(): Int = sizePx
+
+        override fun draw(canvas: Canvas) {
+            val b = bounds
+            val l = b.left + b.width() * 0.18f
+            val r = b.left + b.width() * 0.88f
+            val t = b.top + b.height() * 0.12f
+            val bt = b.top + b.height() * 0.88f
+            val cy = b.exactCenterY()
+            val path = Path().apply {
+                moveTo(l, t)
+                lineTo(r, cy)
+                lineTo(l, bt)
+                close()
             }
             canvas.drawPath(path, paint)
         }

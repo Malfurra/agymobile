@@ -42,6 +42,14 @@ struct WorkbenchQuery {
     folder: Option<String>,
 }
 
+#[derive(Default, Deserialize)]
+struct PreviewQuery {
+    #[serde(default)]
+    workspace: Option<String>,
+    #[serde(default)]
+    debug: Option<bool>,
+}
+
 #[derive(Deserialize)]
 struct JsonRpcRequest {
     #[serde(default)]
@@ -100,6 +108,7 @@ pub fn build_router(state: &AppState) -> Router {
         .route("/", get(serve_workbench_index))
         .route("/index.html", get(serve_workbench_index))
         .route("/ws/vscode", get(upgrade_vscode_ws))
+        .route("/api/preview/*path", get(serve_workspace_preview))
         .route("/extensions-static/*path", get(serve_extension_asset))
         .route("/*path", get(serve_workbench_asset))
         .with_state(state.clone());
@@ -258,6 +267,70 @@ async fn serve_extension_asset(
         Some(resp) => resp,
         None => (StatusCode::NOT_FOUND, "Extension asset not found").into_response(),
     }
+}
+
+async fn serve_workspace_preview(
+    State(state): State<AppState>,
+    AxumPath(raw_path): AxumPath<String>,
+    Query(query): Query<PreviewQuery>,
+) -> Response {
+    let Some(rel) = sanitize_relative_url_path(&raw_path) else {
+        return (StatusCode::BAD_REQUEST, "Invalid preview path").into_response();
+    };
+    let ws_root = query
+        .workspace
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(|| state.config.default_workspace_dir.clone());
+    let Ok(canon_root) = fs::canonicalize(&ws_root) else {
+        return (StatusCode::NOT_FOUND, "Workspace directory not found").into_response();
+    };
+    if state
+        .config
+        .sensitive_directories()
+        .iter()
+        .any(|dir| canon_root.starts_with(dir))
+    {
+        return (StatusCode::FORBIDDEN, "Access denied").into_response();
+    }
+    let candidate = canon_root.join(&rel);
+    let Ok(disk_path) = fs::canonicalize(&candidate) else {
+        return (StatusCode::NOT_FOUND, "File not found in workspace").into_response();
+    };
+    if !disk_path.starts_with(&canon_root) || !disk_path.is_file() {
+        return (StatusCode::FORBIDDEN, "Access denied").into_response();
+    }
+    let Ok(mut bytes) = tokio::fs::read(&disk_path).await else {
+        return (StatusCode::INTERNAL_SERVER_ERROR, "Failed to read file").into_response();
+    };
+
+    let content_type = mime_type_for_path(&rel);
+    let is_html = matches!(
+        rel.extension()
+            .and_then(|e| e.to_str())
+            .map(str::to_ascii_lowercase)
+            .as_deref(),
+        Some("html" | "htm")
+    );
+    if is_html && query.debug.unwrap_or(false) {
+        let html = String::from_utf8_lossy(&bytes);
+        let bridge_script = "<script>(function(){if(window.__CD_PREVIEW_HOOK__)return;window.__CD_PREVIEW_HOOK__=true;function ser(v){if(v===null)return'null';if(v===undefined)return'undefined';if(v instanceof Error)return v.stack||v.message||String(v);if(typeof v==='object'){try{return JSON.stringify(v);}catch(_){return String(v);}}return String(v);}function send(lvl,args){try{window.parent.postMessage({__cdPreviewLog:true,level:lvl,text:args.map(ser).join(' ')},window.location.origin);}catch(_){}}['log','info','warn','error'].forEach(function(k){var orig=console[k];console[k]=function(){var a=Array.prototype.slice.call(arguments);send(k,a);if(orig)return orig.apply(console,a);};});window.addEventListener('error',function(e){send('error',[e.message+(e.lineno?' (L'+e.lineno+':'+e.colno+')':'')]);});window.addEventListener('unhandledrejection',function(e){send('error',['Unhandled rejection: '+ser(e.reason)]);});})();</script>";
+        let patched = if let Some(pos) = html.to_ascii_lowercase().find("</head>") {
+            format!("{}{}{}", &html[..pos], bridge_script, &html[pos..])
+        } else {
+            format!("{bridge_script}{html}")
+        };
+        bytes = patched.into_bytes();
+    }
+
+    Response::builder()
+        .status(StatusCode::OK)
+        .header(header::CONTENT_TYPE, content_type)
+        .header(header::CACHE_CONTROL, "no-store")
+        .body(axum::body::Body::from(bytes))
+        .unwrap_or_else(|_| (StatusCode::INTERNAL_SERVER_ERROR, "Response error").into_response())
 }
 
 async fn try_serve_from_root(root: &Path, raw_rel: &str, accepts_br: bool) -> Option<Response> {

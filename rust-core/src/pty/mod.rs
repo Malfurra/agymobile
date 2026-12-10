@@ -85,6 +85,8 @@ pub struct CreateSessionOptions {
     pub cols: Option<u16>,
     #[serde(default)]
     pub rows: Option<u16>,
+    #[serde(default)]
+    pub command: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -286,8 +288,14 @@ impl PtyManager {
         let cols = opts.cols.unwrap_or(DEFAULT_COLS).clamp(MIN_DIMENSION, MAX_DIMENSION);
         let rows = opts.rows.unwrap_or(DEFAULT_ROWS).clamp(MIN_DIMENSION, MAX_DIMENSION);
 
+        let command = opts
+            .command
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+
         let (shell, shared, backend) =
-            platform::spawn_shell(&self.config, &session_id, &cwd, cols, rows)?;
+            platform::spawn_shell(&self.config, &session_id, &cwd, cols, rows, command)?;
 
         let session = Arc::new(PtySession {
             session_id: session_id.clone(),
@@ -326,6 +334,7 @@ impl PtyManager {
             cwd,
             cols,
             rows,
+            command: None,
         })
         .await
     }
@@ -592,6 +601,7 @@ mod platform {
         cwd: &Path,
         cols: u16,
         rows: u16,
+        command: Option<&str>,
     ) -> Result<(String, Arc<SharedState>, PlatformPty), PtyError> {
         let ws = libc::winsize {
             ws_row: rows,
@@ -632,7 +642,7 @@ mod platform {
             .map_err(|e| PtyError::Io(format!("clone slave stdout fd: {e}")))?;
         let slave_err = slave_fd;
 
-        let (shell_bin, shell_argv0, shell_args) = resolve_unix_shell(config);
+        let (shell_bin, shell_argv0, shell_args) = resolve_unix_shell(config, command);
         let shell_display = shell_bin.to_string_lossy().into_owned();
 
         let mut cmd = std::process::Command::new(&shell_bin);
@@ -728,7 +738,23 @@ mod platform {
         ))
     }
 
-    fn resolve_unix_shell(config: &EngineConfig) -> (PathBuf, String, Vec<String>) {
+    fn resolve_unix_shell(
+        config: &EngineConfig,
+        command: Option<&str>,
+    ) -> (PathBuf, String, Vec<String>) {
+        if let Some(cmd_str) = command {
+            let profile = config.profile_path.to_string_lossy().replace('\'', "'\"'\"'");
+            let script = format!("if [ -r '{profile}' ]; then . '{profile}'; fi\n{cmd_str}");
+            if let Some(bash) = config.bash_binary() {
+                return (bash, "bash".to_string(), vec!["-c".to_string(), script]);
+            }
+            let system_sh = if cfg!(target_os = "android") {
+                PathBuf::from("/system/bin/sh")
+            } else {
+                PathBuf::from("/bin/sh")
+            };
+            return (system_sh, "sh".to_string(), vec!["-c".to_string(), script]);
+        }
         if let Some(bash) = config.bash_binary() {
             return (
                 bash,
@@ -819,11 +845,16 @@ mod platform {
         cwd: &Path,
         _cols: u16,
         _rows: u16,
+        command: Option<&str>,
     ) -> Result<(String, Arc<SharedState>, PlatformPty), PtyError> {
         let shell = std::env::var("COMSPEC").unwrap_or_else(|_| "cmd.exe".to_string());
         let mut cmd = Command::new(&shell);
-        cmd.arg("/Q")
-            .current_dir(cwd)
+        if let Some(cmd_str) = command {
+            cmd.args(["/Q", "/C", cmd_str]);
+        } else {
+            cmd.arg("/Q");
+        }
+        cmd.current_dir(cwd)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -932,6 +963,7 @@ mod tests {
                 cols: Some(100),
                 rows: Some(30),
                 cwd: None,
+                command: None,
             })
             .await
             .unwrap();

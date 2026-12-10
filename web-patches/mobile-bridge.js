@@ -382,6 +382,12 @@
     toggleAgentBoard() {
       window.dispatchEvent(new CustomEvent('codedroid:board-toggle', { detail: {} }));
     },
+    openRunnerBoard(opts) {
+      window.dispatchEvent(new CustomEvent('codedroid:runner-toggle', { detail: Object.assign({ open: true }, opts || {}) }));
+    },
+    toggleRunnerBoard() {
+      window.dispatchEvent(new CustomEvent('codedroid:runner-toggle', { detail: {} }));
+    },
     openFileDiff(path, workspace) {
       window.dispatchEvent(new CustomEvent('codedroid:open-diff', {
         cancelable: true,
