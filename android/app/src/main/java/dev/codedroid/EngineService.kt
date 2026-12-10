@@ -51,7 +51,7 @@ class EngineService : Service() {
     private val binder = LocalBinder()
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val startMutex = Mutex()
-    private val _state = MutableStateFlow<EngineState>(EngineState.Starting("Starting CodeDroid…"))
+    private val _state = MutableStateFlow<EngineState>(EngineState.Starting("Starting Singularity…"))
     val state: StateFlow<EngineState> = _state.asStateFlow()
 
     private lateinit var authManager: AuthManager
@@ -95,6 +95,13 @@ class EngineService : Service() {
         }
     }
 
+    fun updateCachedAuthStatus(statusJson: String) {
+        val current = _state.value
+        if (current is EngineState.Ready && current.initialAuthStatusJson != statusJson) {
+            _state.value = current.copy(initialAuthStatusJson = statusJson)
+        }
+    }
+
     private fun ensureEngineBootstrapped() {
         serviceScope.launch {
             startMutex.withLock {
@@ -120,8 +127,8 @@ class EngineService : Service() {
                     )
                     val endpoint = EngineEndpoint.fromStartJson(startJson)
 
-                    updateStarting("Synchronizing subscription session…")
-                    val authStatusJson = authManager.syncStoredCredentialsToEngine()
+                    // Instant in-memory session check (<1ms) so reopening the app never stalls on "Synchronizing…".
+                    val authStatusJson = authManager.fastReadOrRestoreAuthStatus()
 
                     _state.value = EngineState.Ready(
                         endpoint = endpoint,
@@ -131,8 +138,13 @@ class EngineService : Service() {
                     updateNotification(getString(R.string.engine_notif_running, endpoint.port))
                     Log.i(TAG, "Singularity engine ready on ${endpoint.host}:${endpoint.port}")
 
-                    // Unpack heavy Go stdlib & npm archives silently in the background after UI is live.
+                    // Backup credentials to Keystore & unpack heavy Go stdlib/npm silently in background.
                     serviceScope.launch(Dispatchers.IO) {
+                        try {
+                            authManager.persistEngineCredentials()
+                        } catch (err: Throwable) {
+                            Log.w(TAG, "Background credential backup warning: ${err.message}")
+                        }
                         try {
                             StorageHelper.ensureHeavyRuntimesExtracted(applicationContext, paths)
                         } catch (err: Throwable) {

@@ -65,6 +65,23 @@ class AuthManager(context: Context) {
     }
 
     /**
+     * Fast path for app re-entry: reads Rust's already-loaded session from memory in <1ms.
+     * Only touches Android Keystore (`EncryptedSharedPreferences`) synchronously if Rust
+     * doesn't already have an active session on disk.
+     */
+    suspend fun fastReadOrRestoreAuthStatus(): String = withContext(Dispatchers.IO) {
+        val current = try {
+            NativeBridge.getAuthStatus()
+        } catch (_: RuntimeException) {
+            ""
+        }
+        if (current.contains("\"authenticated\":true")) {
+            return@withContext current
+        }
+        syncStoredCredentialsToEngine()
+    }
+
+    /**
      * Reconciles Android Keystore credentials with `$XDG_CONFIG_HOME/agy/credentials.json`
      * without exposing tokens to WebView JavaScript or logs.
      */

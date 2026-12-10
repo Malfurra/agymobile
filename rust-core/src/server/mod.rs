@@ -279,12 +279,16 @@ async fn serve_workbench_index(
     };
 
     let product_config = load_product_json(&state.config.web_root_dir);
-    let injected = render_workbench_html(
+    let initial_auth = state.auth.status(false).await;
+    let initial_usage = state.auth.cached_usage_report().await;
+    let injected = render_workbench_html_with_bootstrap(
         &raw_html,
         &workspace,
         &state.config.bind_host,
         state.config.bound_port(),
         product_config,
+        Some(&initial_auth),
+        initial_usage.as_ref(),
     );
     (
         StatusCode::OK,
@@ -1294,12 +1298,25 @@ fn load_product_json(web_root: &Path) -> Value {
         })
 }
 
+#[cfg(test)]
 fn render_workbench_html(
     html: &str,
     workspace: &str,
     host: &str,
     port: u16,
     product_config: Value,
+) -> String {
+    render_workbench_html_with_bootstrap(html, workspace, host, port, product_config, None, None)
+}
+
+fn render_workbench_html_with_bootstrap(
+    html: &str,
+    workspace: &str,
+    host: &str,
+    port: u16,
+    product_config: Value,
+    initial_auth: Option<&auth::AuthStatus>,
+    initial_usage: Option<&auth::UsageReport>,
 ) -> String {
     let base_url = format!("http://{host}:{port}");
     let nls_url = format!("{base_url}/out/nls.messages.js");
@@ -1360,18 +1377,36 @@ fn render_workbench_html(
         .replace("{{WORKBENCH_NLS_FALLBACK_URL}}", &nls_url)
         .replace("{{WORKBENCH_NLS_URL}}", &nls_url);
 
-    inject_codedroid_bootstrap(&rendered, workspace, port)
+    inject_codedroid_bootstrap_with_state(&rendered, workspace, port, initial_auth, initial_usage)
 }
 
+#[cfg(test)]
 fn inject_codedroid_bootstrap(html: &str, workspace: &str, port: u16) -> String {
-    let config_json = serde_json::to_string(&json!({
+    inject_codedroid_bootstrap_with_state(html, workspace, port, None, None)
+}
+
+fn inject_codedroid_bootstrap_with_state(
+    html: &str,
+    workspace: &str,
+    port: u16,
+    initial_auth: Option<&auth::AuthStatus>,
+    initial_usage: Option<&auth::UsageReport>,
+) -> String {
+    let mut cfg = json!({
         "workspace": workspace,
         "port": port,
         "version": env!("CARGO_PKG_VERSION"),
         "wsVscodePath": "/ws/vscode",
         "wsPtyBase": "/ws/pty",
         "wsAgentBase": "/ws/agent"
-    }))
+    });
+    if let Some(auth_val) = initial_auth.and_then(|a| serde_json::to_value(a).ok()) {
+        cfg["initialAuth"] = auth_val;
+    }
+    if let Some(usage_val) = initial_usage.and_then(|u| serde_json::to_value(u).ok()) {
+        cfg["initialUsage"] = usage_val;
+    }
+    let config_json = serde_json::to_string(&cfg)
     .unwrap_or_else(|_| "{}".to_string())
     .replace("</", "<\\/")
     .replace("<!--", "<\\!--")
@@ -1379,6 +1414,21 @@ fn inject_codedroid_bootstrap(html: &str, workspace: &str, port: u16) -> String 
     .replace('\u{2029}', "\\u2029");
 
     let is_standalone_agy = html.contains("data-antigravity-app=");
+    let pre_authed = initial_auth.is_some_and(|a| a.authenticated);
+    // Avoid even a single frame of Lock Screen flash when already signed in!
+    let prepped_html = if is_standalone_agy && pre_authed {
+        html.replace(
+            "<section class=\"agy-lock-screen\" id=\"agy-lock-screen\">",
+            "<section class=\"agy-lock-screen is-hidden\" id=\"agy-lock-screen\">",
+        )
+        .replace(
+            "<section class=\"agy-canvas is-hidden\" id=\"agy-canvas\">",
+            "<section class=\"agy-canvas\" id=\"agy-canvas\">",
+        )
+    } else {
+        html.to_string()
+    };
+    let html = prepped_html.as_str();
     let mut head_snippet = String::new();
     if !html.contains("__CODEDROID_CONFIG__") {
         head_snippet.push_str(&format!(
@@ -1648,5 +1698,60 @@ mod tests {
         assert!(is_newer_release_version("0.1.0", "v1.0.1"));
         assert!(!is_newer_release_version("1.0.7", "v1.0.7-abc1234"));
         assert!(!is_newer_release_version("1.0.8", "v1.0.7"));
+    }
+
+    #[test]
+    fn hydrates_authenticated_shell_immediately_without_lock_screen_flash() {
+        let html = "<html data-antigravity-app=\"1\"><head></head><body>\
+            <section class=\"agy-lock-screen\" id=\"agy-lock-screen\"></section>\
+            <section class=\"agy-canvas is-hidden\" id=\"agy-canvas\"></section>\
+            </body></html>";
+        let authed = crate::auth::AuthStatus {
+            authenticated: true,
+            requires_reauth: false,
+            email: Some("dev@gmail.com".to_string()),
+            display_name: Some("Dev".to_string()),
+            avatar_url: None,
+            subscription_tier: Some("Pro".to_string()),
+            quota_status: crate::auth::QuotaStatus::default(),
+            expires_at_epoch: None,
+            auth_method: Some("agy_native_oauth".to_string()),
+            last_error: None,
+            capabilities: crate::auth::AuthCapabilities {
+                pkce_configured: false,
+                cli_handshake_available: true,
+                deep_link_redirect: "codedroid://auth/callback".to_string(),
+                loopback_redirect: None,
+            },
+        };
+        let rendered = render_workbench_html_with_bootstrap(
+            html,
+            "/ws",
+            "127.0.0.1",
+            43210,
+            json!({}),
+            Some(&authed),
+            None,
+        );
+        assert!(rendered.contains("class=\"agy-lock-screen is-hidden\" id=\"agy-lock-screen\""));
+        assert!(rendered.contains("class=\"agy-canvas\" id=\"agy-canvas\""));
+        assert!(rendered.contains("\"initialAuth\""));
+        assert!(rendered.contains("dev@gmail.com"));
+
+        let logged_out = crate::auth::AuthStatus {
+            authenticated: false,
+            ..authed
+        };
+        let rendered_out = render_workbench_html_with_bootstrap(
+            html,
+            "/ws",
+            "127.0.0.1",
+            43210,
+            json!({}),
+            Some(&logged_out),
+            None,
+        );
+        assert!(rendered_out.contains("class=\"agy-lock-screen\" id=\"agy-lock-screen\""));
+        assert!(rendered_out.contains("class=\"agy-canvas is-hidden\" id=\"agy-canvas\""));
     }
 }

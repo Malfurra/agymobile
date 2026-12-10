@@ -168,11 +168,13 @@ class MainActivity : AppCompatActivity() {
         if (activeEndpoint != null && pendingAuthUri == null) {
             lifecycleScope.launch {
                 try {
-                    authManager.persistEngineCredentials()
                     val statusJson = kotlinx.coroutines.withContext(Dispatchers.IO) {
                         NativeBridge.getAuthStatus()
                     }
-                    pushAuthStatusToWeb(statusJson)
+                    if (statusJson != latestAuthStatusJson) {
+                        pushAuthStatusToWeb(statusJson)
+                    }
+                    authManager.persistEngineCredentials()
                 } catch (err: RuntimeException) {
                     Log.w(TAG, "Auth status sync on resume skipped: ${err.message}")
                 }
@@ -533,9 +535,6 @@ class MainActivity : AppCompatActivity() {
                 if (!isLoopbackEndpointUrl(url)) return
                 pageLoaded = true
                 bootOverlay.visibility = View.GONE
-                latestAuthStatusJson?.let { status ->
-                    pushAuthStatusToWeb(status)
-                }
             }
         }
 
@@ -588,7 +587,20 @@ class MainActivity : AppCompatActivity() {
                     }
                     is EngineState.Ready -> {
                         activeEndpoint = engineState.endpoint
-                        latestAuthStatusJson = engineState.initialAuthStatusJson
+                        if (latestAuthStatusJson == null) {
+                            latestAuthStatusJson = engineState.initialAuthStatusJson
+                        }
+                        // Refresh our in-memory baseline silently from live Rust state so stale
+                        // EngineState.Ready snapshots never overwrite an active login after activity recreation.
+                        lifecycleScope.launch {
+                            try {
+                                val liveStatus = kotlinx.coroutines.withContext(Dispatchers.IO) {
+                                    NativeBridge.getAuthStatus()
+                                }
+                                latestAuthStatusJson = liveStatus
+                                service.updateCachedAuthStatus(liveStatus)
+                            } catch (_: RuntimeException) {}
+                        }
                         if (loadedPort != engineState.endpoint.port) {
                             loadedPort = engineState.endpoint.port
                             pageLoaded = false
@@ -616,7 +628,7 @@ class MainActivity : AppCompatActivity() {
                         activeEndpoint = null
                         pageLoaded = false
                         loadedPort = -1
-                        showBootState("CodeDroid engine stopped.", isError = true)
+                        showBootState("Singularity engine stopped.", isError = true)
                     }
                 }
             }
@@ -920,6 +932,11 @@ class MainActivity : AppCompatActivity() {
                 lifecycleScope.launch {
                     try {
                         authManager.persistEngineCredentials()
+                        val liveStatus = kotlinx.coroutines.withContext(Dispatchers.IO) {
+                            NativeBridge.getAuthStatus()
+                        }
+                        latestAuthStatusJson = liveStatus
+                        engineService?.updateCachedAuthStatus(liveStatus)
                     } catch (_: RuntimeException) {}
                 }
                 val bringToFront = Intent(this@MainActivity, MainActivity::class.java).apply {
@@ -937,6 +954,15 @@ class MainActivity : AppCompatActivity() {
                 if (!isLoopbackEndpointUrl(webView.url)) return@runOnUiThread
                 authManager.clearStoredCredentials()
                 latestAuthStatusJson = null
+                lifecycleScope.launch {
+                    try {
+                        val liveStatus = kotlinx.coroutines.withContext(Dispatchers.IO) {
+                            NativeBridge.getAuthStatus()
+                        }
+                        latestAuthStatusJson = liveStatus
+                        engineService?.updateCachedAuthStatus(liveStatus)
+                    } catch (_: RuntimeException) {}
+                }
             }
         }
 

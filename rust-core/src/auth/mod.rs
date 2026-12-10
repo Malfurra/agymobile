@@ -512,7 +512,52 @@ impl AuthManager {
             credentials = None;
             credentials_mtime = None;
         }
+        // If credentials.json is missing but native `libagy.so` already has a saved Google
+        // OAuth token under `$HOME/.gemini`, automatically restore the signed-in session on boot
+        // so the user never gets logged out across app restarts.
+        if credentials.is_none() && config.is_native_agy() {
+            let hints = discover_native_google_profile_hints(
+                &config.home_dir,
+                &config.xdg_config_home,
+                &config.agy_credentials_path,
+            );
+            if hints.access_token.is_some() || hints.email.is_some() {
+                let now = unix_now_secs();
+                let recovered = StoredCredentials {
+                    auth_type: NATIVE_AGY_AUTH_TYPE.to_string(),
+                    access_token: String::new(),
+                    refresh_token: None,
+                    token_type: default_token_type(),
+                    scope: None,
+                    id_token: None,
+                    issued_at_epoch: now,
+                    expires_at_epoch: 0,
+                    updated_at_epoch: now,
+                    subject: None,
+                    email: hints.email,
+                    display_name: hints.display_name,
+                    avatar_url: hints
+                        .avatar_url
+                        .filter(|u| is_allowed_google_avatar_url(u))
+                        .map(|u| normalize_google_avatar_url(&u)),
+                    subscription_tier: hints
+                        .subscription_tier
+                        .and_then(|t| normalize_paid_tier_name(&t)),
+                    quota_status: QuotaStatus {
+                        status: "active".to_string(),
+                        summary: "Google Account synced via Antigravity".to_string(),
+                        ..QuotaStatus::default()
+                    },
+                };
+                credentials_mtime = persist_credentials_to_disk(&config.agy_credentials_path, &recovered)
+                    .ok()
+                    .flatten();
+                credentials = Some(recovered);
+            }
+        }
         let cached_avatar = load_cached_avatar_from_disk(&config.agy_config_dir);
+        let cached_usage = load_cached_usage_from_disk(&config.agy_config_dir)
+            .map(|report| (report, Instant::now()));
         let (logout_tx, _) = watch::channel(0u64);
 
         Ok(Self {
@@ -530,7 +575,7 @@ impl AuthManager {
             refresh_lock: Mutex::new(()),
             cli_login_child: Mutex::new(None),
             native_login_task: Mutex::new(None),
-            usage_cache: Mutex::new(None),
+            usage_cache: Mutex::new(cached_usage),
             usage_fetch_lock: Mutex::new(()),
             logout_tx,
         })
@@ -1093,6 +1138,7 @@ impl AuthManager {
             self.logout_native_agy().await;
         }
         *self.usage_cache.lock().await = None;
+        let _ = shred_and_remove_file(&self.config.agy_config_dir.join("usage-cache.json"));
         *self.avatar_cache.write().await = None;
         clear_cached_avatar_files(&self.config.agy_config_dir);
 
@@ -1817,12 +1863,20 @@ impl AuthManager {
         self.sync_native_agy_status().await;
     }
 
+    pub async fn cached_usage_report(&self) -> Option<UsageReport> {
+        self.usage_cache
+            .lock()
+            .await
+            .as_ref()
+            .map(|(report, _)| report.clone())
+    }
+
     pub async fn fetch_usage_report(&self, force_refresh: bool) -> Result<UsageReport, AuthError> {
         const USAGE_CACHE_TTL_SECS: u64 = 90;
         if !force_refresh {
             let cache = self.usage_cache.lock().await;
             if let Some((report, fetched_at)) = cache.as_ref() {
-                if fetched_at.elapsed() < Duration::from_secs(USAGE_CACHE_TTL_SECS) {
+                if is_usage_cache_fresh(report, *fetched_at, USAGE_CACHE_TTL_SECS) {
                     return Ok(report.clone());
                 }
             }
@@ -1836,7 +1890,7 @@ impl AuthManager {
         if !force_refresh {
             let cache = self.usage_cache.lock().await;
             if let Some((report, fetched_at)) = cache.as_ref() {
-                if fetched_at.elapsed() < Duration::from_secs(USAGE_CACHE_TTL_SECS) {
+                if is_usage_cache_fresh(report, *fetched_at, USAGE_CACHE_TTL_SECS) {
                     return Ok(report.clone());
                 }
             }
@@ -1890,6 +1944,7 @@ impl AuthManager {
                 }
             }
         }
+        save_cached_usage_to_disk(&self.config.agy_config_dir, &report);
         *self.usage_cache.lock().await = Some((report.clone(), Instant::now()));
         Ok(report)
     }
@@ -1923,11 +1978,8 @@ impl AuthManager {
 
         if !output.status.success() {
             if clearly_unauthed {
-                let mut guard = self.state.write().await;
-                guard.credentials = None;
-                guard.credentials_mtime = None;
-                guard.requires_reauth = false;
-                let _ = shred_and_remove_file(&self.config.agy_credentials_path);
+                // Do NOT silently shred the user's saved session file on a transient CLI error;
+                // only explicit logout clears credentials so app restarts stay signed in.
                 return Err(AuthError::NotAuthenticated);
             }
             let raw_detail = if !stderr_text.is_empty() && !stdout_text.is_empty() {
@@ -3933,6 +3985,34 @@ fn avatar_files(agy_config_dir: &Path) -> (PathBuf, PathBuf) {
     )
 }
 
+fn is_usage_cache_fresh(report: &UsageReport, fetched_at: Instant, ttl_secs: u64) -> bool {
+    if report.fetched_at_epoch > 0 {
+        unix_now_secs().saturating_sub(report.fetched_at_epoch) < ttl_secs
+    } else {
+        fetched_at.elapsed() < Duration::from_secs(ttl_secs)
+    }
+}
+
+fn load_cached_usage_from_disk(agy_config_dir: &Path) -> Option<UsageReport> {
+    let path = agy_config_dir.join("usage-cache.json");
+    let raw = fs::read_to_string(path).ok()?;
+    let report: UsageReport = serde_json::from_str(&raw).ok()?;
+    if report.groups.is_empty() && report.raw_text.is_none() {
+        return None;
+    }
+    Some(report)
+}
+
+fn save_cached_usage_to_disk(agy_config_dir: &Path, report: &UsageReport) {
+    if report.groups.is_empty() && report.raw_text.is_none() {
+        return;
+    }
+    let path = agy_config_dir.join("usage-cache.json");
+    if let Ok(encoded) = serde_json::to_vec(report) {
+        let _ = write_private_file(&path, &encoded);
+    }
+}
+
 fn load_cached_avatar_from_disk(agy_config_dir: &Path) -> Option<CachedAvatar> {
     let (img_path, meta_path) = avatar_files(agy_config_dir);
     let meta_raw = fs::read_to_string(&meta_path).ok()?;
@@ -4262,5 +4342,20 @@ mod tests {
             Some("2026-12-13T05:51:38Z")
         );
         assert!((parsed.groups[0].limits[0].remaining_percent.unwrap() - 38.02).abs() < 0.05);
+
+        // Disk usage cache round-trip and epoch TTL freshness across restarts.
+        let tmp_dir = std::env::temp_dir().join(format!("singularity-usage-cache-{}", generate_hex_token(6)));
+        let _ = fs::create_dir_all(&tmp_dir);
+        let mut stale_report = parsed.clone();
+        stale_report.fetched_at_epoch = unix_now_secs().saturating_sub(600);
+        save_cached_usage_to_disk(&tmp_dir, &stale_report);
+        let reloaded = load_cached_usage_from_disk(&tmp_dir).expect("reloaded usage cache");
+        assert_eq!(reloaded.groups.len(), 1);
+        assert!(!is_usage_cache_fresh(&reloaded, Instant::now(), 90));
+
+        let mut fresh_report = parsed;
+        fresh_report.fetched_at_epoch = unix_now_secs();
+        assert!(is_usage_cache_fresh(&fresh_report, Instant::now(), 90));
+        let _ = fs::remove_dir_all(&tmp_dir);
     }
 }

@@ -1237,26 +1237,95 @@
     if (state.turns.length === 0) renderStream(false);
   }
 
+  const CACHE_AUTH_KEY = 'singularity_cached_auth_v1';
+  const CACHE_USAGE_KEY = 'singularity_cached_usage_v1';
+
+  function persistLocalAuthCache(status) {
+    try {
+      if (status && status.authenticated) {
+        window.localStorage.setItem(CACHE_AUTH_KEY, JSON.stringify(status));
+      } else {
+        window.localStorage.removeItem(CACHE_AUTH_KEY);
+      }
+    } catch (_) {}
+  }
+
+  function persistLocalUsageCache(usage) {
+    try {
+      if (usage && typeof usage === 'object') {
+        window.localStorage.setItem(CACHE_USAGE_KEY, JSON.stringify({ data: usage, savedAt: Date.now() }));
+      } else {
+        window.localStorage.removeItem(CACHE_USAGE_KEY);
+      }
+    } catch (_) {}
+  }
+
+  function hydrateInitialSessionFromBootstrap() {
+    const cfg = window.__CODEDROID_CONFIG__ || {};
+    let bootAuth = cfg.initialAuth && typeof cfg.initialAuth === 'object' ? cfg.initialAuth : null;
+    if (!bootAuth) {
+      try {
+        const saved = window.localStorage.getItem(CACHE_AUTH_KEY);
+        if (saved) {
+          const parsed = JSON.parse(saved);
+          if (parsed && parsed.authenticated) bootAuth = parsed;
+        }
+      } catch (_) {}
+    }
+    if (bootAuth && bootAuth.authenticated) {
+      state.auth = bootAuth;
+      state.syncedTierOnce = true;
+      persistLocalAuthCache(bootAuth);
+    }
+
+    let bootUsage = cfg.initialUsage && typeof cfg.initialUsage === 'object' ? cfg.initialUsage : null;
+    let bootUsageAgeMs = 0;
+    if (!bootUsage) {
+      try {
+        const savedU = window.localStorage.getItem(CACHE_USAGE_KEY);
+        if (savedU) {
+          const parsed = JSON.parse(savedU);
+          if (parsed && parsed.data) {
+            bootUsage = parsed.data;
+            bootUsageAgeMs = Date.now() - Number(parsed.savedAt || 0);
+          }
+        }
+      } catch (_) {}
+    } else if (bootUsage.fetched_at_epoch) {
+      bootUsageAgeMs = Math.max(0, Date.now() - Number(bootUsage.fetched_at_epoch) * 1000);
+    }
+    if (bootUsage) {
+      state.usageData = bootUsage;
+      state.usageUpdatedAt = bootUsage.fetched_at_epoch
+        ? new Date(Number(bootUsage.fetched_at_epoch) * 1000)
+        : new Date();
+      persistLocalUsageCache(bootUsage);
+    }
+    return { authed: Boolean(state.auth && state.auth.authenticated), usageStale: !bootUsage || bootUsageAgeMs > 5 * 60 * 1000 };
+  }
+
   function applyAuthStatus(status) {
     if (!status || typeof status !== 'object') return;
     const wasAuthed = Boolean(state.auth.authenticated);
     const wasPending = Boolean(state.loginPending);
     state.auth = status;
+    persistLocalAuthCache(status);
     if (status.authenticated) {
       stopAuthPolling();
       state.loginPending = false;
       if (wasPending) {
         const b = bridge();
         if (b && typeof b.onAuthCompleted === 'function') b.onAuthCompleted();
-      }
-      if (!wasAuthed) {
         state.syncedTierOnce = true;
         loadModels(false);
         prefetchUsageQuietly().then(() => refreshAuthStatus(false));
         showToast('Tersinkron dengan akun Google Anda.', false);
-      } else if (!state.syncedTierOnce) {
+      } else if (!wasAuthed && !state.syncedTierOnce) {
         state.syncedTierOnce = true;
-        prefetchUsageQuietly().then(() => refreshAuthStatus(false));
+        loadModels(false);
+        if (!state.usageData) {
+          prefetchUsageQuietly().then(() => refreshAuthStatus(false));
+        }
       }
     }
     updateAuthUi();
@@ -1296,6 +1365,7 @@
       if (data && typeof data === 'object') {
         state.usageData = data;
         state.usageUpdatedAt = new Date();
+        persistLocalUsageCache(data);
         updateAuthUi();
       }
     } catch (_) {}
@@ -1399,6 +1469,8 @@
     state.loginPending = false;
     state.syncedTierOnce = false;
     state.usageData = null;
+    persistLocalAuthCache(null);
+    persistLocalUsageCache(null);
     try {
       const resp = await apiFetch('/api/auth/logout', { method: 'POST' });
       const data = await resp.json().catch(() => null);
@@ -1505,6 +1577,7 @@
       }
       state.usageData = res.data;
       state.usageUpdatedAt = new Date();
+      persistLocalUsageCache(res.data);
       renderUsageModal(res.data, null, null);
       updateAuthUi();
       refreshAuthStatus(false);
@@ -3883,7 +3956,7 @@
 
     window.addEventListener('codedroid:auth-updated', (e) => {
       if (e.detail && typeof e.detail === 'object') applyAuthStatus(e.detail);
-      else refreshAuthStatus(true);
+      else refreshAuthStatus(false);
     });
 
     window.addEventListener('codedroid:auth-cancelled', () => {
@@ -3905,6 +3978,7 @@
 
   function init() {
     bindElements();
+    const boot = hydrateInitialSessionFromBootstrap();
     loadSavedThreads();
     wireEvents();
     updateWorkspaceLabels();
@@ -3916,7 +3990,16 @@
     renderPreviewConsole();
     updateAuthUi();
     renderStream(false);
-    refreshAuthStatus(false);
+    if (!boot.authed) {
+      refreshAuthStatus(false);
+    } else {
+      loadModels(false);
+      if (boot.usageStale) {
+        window.setTimeout(() => {
+          prefetchUsageQuietly().then(() => refreshAuthStatus(false));
+        }, 1800);
+      }
+    }
     scanLocalhostPorts();
     window.setTimeout(() => checkForAppUpdates(false), 2200);
     window.setInterval(() => {
