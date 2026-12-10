@@ -1,10 +1,10 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <color name="cd_bg">#141416</color>
-    <color name="cd_surface">#18181B</color>
-    <color name="cd_border">#27272A</color>
-    <color name="cd_key">#242429</color>
-    <color name="cd_accent">#4F6DFF</color>
-    <color name="cd_fg">#ECECEF</color>
-    <color name="cd_fg_muted">#8E8E98</color>
+    <color name="cd_bg">#0D0D10</color>
+    <color name="cd_surface">#141418</color>
+    <color name="cd_border">#25252D</color>
+    <color name="cd_key">#1F1F26</color>
+    <color name="cd_accent">#5B8CFF</color>
+    <color name="cd_fg">#F0F0F3</color>
+    <color name="cd_fg_muted">#9A9AA6</color>
 </resources>

@@ -139,7 +139,7 @@ jobs:
           ls -lh android/app/src/main/jniLibs/arm64-v8a/libyaegi.so android/app/src/bluestacks/jniLibs/x86_64/libyaegi.so
           rm -rf "${YAEGI_DIR}" "$(go env GOMODCACHE)" "$(go env GOCACHE)" || true
 
-      - name: Bundle & Brotli-compress VS Code OSS Web Workbench + Agent Prompt Board
+      - name: Bundle & Brotli-compress standalone 1:1 Antigravity 2.0 Mobile App
         run: bash scripts/fetch-vscode-web.sh
 
       - name: Prepare APK signing keystore
@@ -241,22 +241,21 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ steps.meta.outputs.tag }}
-          name: "SukiCode ${{ steps.meta.outputs.tag }} (1:1 VS Code OSS + Native Antigravity CLI)"
+          name: "Antigravity Mobile ${{ steps.meta.outputs.tag }} (1:1 AGY 2.0 + Localhost Preview)"
           generate_release_notes: true
           make_latest: true
           body: |
-            ## SukiCode / CodeDroid — 1:1 VS Code OSS + Native Antigravity CLI (`agy`) for Android
+            ## Antigravity Mobile — 1:1 Google Antigravity 2.0 for Android (Native `agy` + Localhost Live Preview)
 
             ### Download & Install (Langsung Pasang)
-            - **`SukiCode-arm64.apk`** — Untuk **HP Android ARM64** (Pixel, Samsung, Xiaomi, OnePlus, dll., Android 8.0+ / API 26+).
+            - **`SukiCode-arm64.apk`** — Untuk **HP Android ARM64** (Infinix, Samsung, Xiaomi, Pixel, OnePlus, dll., Android 8.0+ / API 26+).
             - **`SukiCode-x86_64-bluestacks.apk`** — Untuk **Emulator x86_64** (BlueStacks 5, Android Studio x86_64 AVD).
 
-            ### Fitur Utama
-            - **1:1 Visual Studio Code OSS Web Workbench** di atas Android System WebView + Rust Core (`libvscore.so`), lengkap dengan Open VSX `.vsix`, Rust PTY Terminal (dengan auto-fallback pipe untuk Android 12+), dan Mobile Accessory Keybar (`Agent`, `▶ Run`, panah vektor, simbol koding).
-            - **Full Developer Runtimes Tertanam On-Device** — **Git + HTTPS (`git clone/pull/push`)**, **Bash**, **Node.js 24 LTS + `npm`/`npx`**, **Python 3.14 (`python3` + `pdb` + C extensions)**, serta **Go 1.27 (`go`, `gofmt`, `go vet`, `go build`) + `yaegi` pure-Go runner** siap pakai langsung tanpa install manual!
-            - **Run & Debug Terintegrasi** — jalankan & debug HTML Live Preview (dengan Console log/error), Node.js/TS (`node inspect`), Python 3 (`pdb`), Go (`yaegi`/`go vet`), Bash, script `package.json`, `.vscode/launch.json`, dan terminal **Git Bash** interaktif.
-            - **Native Antigravity CLI (`agy`) On-Device** — login langsung pakai akun Google langganan (termasuk deteksi paket **PRO / ULTRA**, foto profil Google asli, dan sinkron kuota otomatis tanpa PC companion bridge).
-            - **View Usage (`Models & Quota`)** — pantau sisa kuota mingguan & 5-jam per grup model langsung dari ikon Usage di header atau perintah `/usage`.
+            ### Fitur Utama (Rombak Penuh 1:1 Antigravity PC)
+            - **1:1 Antigravity 2.0 Mobile Interface** — bukan lagi berbasis VS Code web yang sempit! Langsung masuk ke **Antigravity Canvas** yang bersih & responsif (Sidebar Conversations/Projects + Center Agent Canvas + Auxiliary Pane untuk Preview/Files/Terminal/Run, otomatis tampil 3-pane ala PC di tablet/landscape/BlueStacks).
+            - **Localhost Live Preview Browser** — auto-deteksi port `localhost` / `127.0.0.1` (`Vite`, `Next.js`, `Express`, `Python http.server`, `Node`, `Go`) + reverse proxy dengan DevTools Console & error capture, toggle Mobile/Desktop 1024px, preview HTML statis, dan tombol satu ketuk **"Open Preview"** langsung dari chat atau terminal!
+            - **1:1 Plek Ketiplek `Models & Quota` (View Usage)** — kartu akun dengan foto profil Google asli, badge **Google AI Pro / Google AI Ultra**, mini quota bar di sidebar, chip model per grup (`GEMINI MODELS`, `CLAUDE AND GPT MODELS`), progress bar warna dinamis, persentase presisi, dan reset timer live.
+            - **Full Developer Runtimes Tertanam On-Device** — **Native `agy` CLI**, **Git + HTTPS (`git clone` langsung dari sidebar)**, **Bash**, **Node.js 24 LTS + `npm`/`npx`**, **Python 3.14 + `pdb`**, serta **Go 1.27 + `yaegi` pure-Go runner**.
           files: |
             dist/SukiCode-arm64.apk
             dist/SukiCode-x86_64-bluestacks.apk

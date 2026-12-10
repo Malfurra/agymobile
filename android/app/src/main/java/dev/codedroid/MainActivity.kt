@@ -67,6 +67,8 @@ class MainActivity : AppCompatActivity() {
     private lateinit var bootMessage: TextView
     private lateinit var retryButton: Button
     private lateinit var storageKeyButton: TextView
+    private lateinit var keybarDivider: View
+    private lateinit var keybarContainer: View
 
     private val stickyButtons = mutableMapOf<String, TextView>()
     private val stickyState = mutableMapOf("ctrl" to false, "alt" to false, "shift" to false)
@@ -281,15 +283,18 @@ class MainActivity : AppCompatActivity() {
         }
         webContainer.addView(bootOverlay)
 
-        val divider = View(this).apply {
+        keybarDivider = View(this).apply {
             setBackgroundColor(borderColor)
+            visibility = View.GONE
             layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(1))
         }
 
-        val keybar = buildAccessoryKeybar(surfaceColor, fgColor, accentColor)
+        keybarContainer = buildAccessoryKeybar(surfaceColor, fgColor, accentColor).apply {
+            visibility = View.GONE
+        }
         rootLayout.addView(webContainer)
-        rootLayout.addView(divider)
-        rootLayout.addView(keybar)
+        rootLayout.addView(keybarDivider)
+        rootLayout.addView(keybarContainer)
         return rootLayout
     }
 
@@ -489,6 +494,12 @@ class MainActivity : AppCompatActivity() {
                 if (isLoopbackEndpointUri(uri)) {
                     return false
                 }
+                if (!request.isForMainFrame &&
+                    uri.scheme.equals("http", ignoreCase = true) &&
+                    isLoopbackHost(uri.host)
+                ) {
+                    return false
+                }
                 if (uri.scheme.equals("https", ignoreCase = true) ||
                     (uri.scheme.equals("http", ignoreCase = true) && isLoopbackHost(uri.host))
                 ) {
@@ -512,13 +523,6 @@ class MainActivity : AppCompatActivity() {
                 bootOverlay.visibility = View.GONE
                 latestAuthStatusJson?.let { status ->
                     pushAuthStatusToWeb(status)
-                }
-                lifecycleScope.launch(Dispatchers.IO) {
-                    try {
-                        NativeBridge.ensureExtHostStarted()
-                    } catch (err: RuntimeException) {
-                        Log.i(TAG, "Lazy Extension Host deferred: ${err.message}")
-                    }
                 }
             }
         }
@@ -921,6 +925,29 @@ class MainActivity : AppCompatActivity() {
                 if (!isLoopbackEndpointUrl(webView.url)) return@runOnUiThread
                 authManager.clearStoredCredentials()
                 latestAuthStatusJson = null
+            }
+        }
+
+        @JavascriptInterface
+        fun setKeybarVisible(visible: Boolean) {
+            runOnUiThread {
+                if (!isLoopbackEndpointUrl(webView.url)) return@runOnUiThread
+                val vis = if (visible) View.VISIBLE else View.GONE
+                keybarDivider.visibility = vis
+                keybarContainer.visibility = vis
+            }
+        }
+
+        @JavascriptInterface
+        fun hasAllFilesAccess(): Boolean {
+            return StorageHelper.hasAllFilesAccess(applicationContext)
+        }
+
+        @JavascriptInterface
+        fun requestStorageAccess() {
+            runOnUiThread {
+                if (!isLoopbackEndpointUrl(webView.url)) return@runOnUiThread
+                this@MainActivity.requestStorageAccess()
             }
         }
     }

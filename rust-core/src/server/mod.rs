@@ -6,29 +6,48 @@ use crate::{
     exthost, fs_provider, pty, AppState,
 };
 use axum::{
+    body::Body,
     extract::{
         ws::{Message, WebSocket, WebSocketUpgrade},
         Path as AxumPath, Query, Request, State,
     },
-    http::{header, HeaderMap, HeaderValue, StatusCode},
+    http::{header, HeaderMap, HeaderName, HeaderValue, StatusCode},
     middleware::{self, Next},
     response::{Html, IntoResponse, Response},
-    routing::get,
+    routing::{any, get, post},
     Json, Router,
 };
-use futures_util::{SinkExt, StreamExt};
+use futures_util::{future::join_all, SinkExt, StreamExt};
+use once_cell::sync::Lazy;
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::{
-    collections::HashSet,
+    collections::{BTreeSet, HashSet},
     fs,
     path::{Component, Path, PathBuf},
+    process::Stdio,
     sync::Arc,
     time::Duration,
 };
-use tokio::{sync::broadcast, time};
+use tokio::{net::TcpStream, process::Command, sync::broadcast, time};
 
 const WS_PING_INTERVAL_SECS: u64 = 25;
+const MAX_PROXY_BODY_BYTES: usize = 16 * 1024 * 1024;
+const PREVIEW_CONSOLE_HOOK_SCRIPT: &str = "<script>(function(){if(window.__CD_PREVIEW_HOOK__)return;window.__CD_PREVIEW_HOOK__=true;function ser(v){if(v===null)return'null';if(v===undefined)return'undefined';if(v instanceof Error)return v.stack||v.message||String(v);if(typeof v==='object'){try{return JSON.stringify(v);}catch(_){return String(v);}}return String(v);}function send(lvl,args){try{window.parent.postMessage({__cdPreviewLog:true,level:lvl,text:args.map(ser).join(' ')},'*');}catch(_){}}['log','info','warn','error'].forEach(function(k){var orig=console[k];console[k]=function(){var a=Array.prototype.slice.call(arguments);send(k,a);if(orig)return orig.apply(console,a);};});window.addEventListener('error',function(e){send('error',[e.message+(e.lineno?' (L'+e.lineno+':'+e.colno+')':'')]);});window.addEventListener('unhandledrejection',function(e){send('error',['Unhandled rejection: '+ser(e.reason)]);});})();</script>";
+
+const DEFAULT_DEV_PORTS: &[u16] = &[
+    3000, 3001, 3002, 4000, 4173, 4200, 4321, 5000, 5001, 5173, 5174, 5500, 7860, 8000, 8001,
+    8080, 8081, 8888, 9000, 9090,
+];
+
+static LOCALHOST_PROXY_CLIENT: Lazy<reqwest::Client> = Lazy::new(|| {
+    reqwest::Client::builder()
+        .no_proxy()
+        .redirect(reqwest::redirect::Policy::none())
+        .timeout(Duration::from_secs(20))
+        .build()
+        .expect("Failed to construct loopback reverse proxy HTTP client")
+});
 
 const WORKBENCH_HTML_CANDIDATES: &[&str] = &[
     "index.html",
@@ -48,6 +67,21 @@ struct PreviewQuery {
     workspace: Option<String>,
     #[serde(default)]
     debug: Option<bool>,
+}
+
+#[derive(Default, Deserialize)]
+struct LocalhostPortsQuery {
+    #[serde(default)]
+    extra: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct GitCloneRequest {
+    url: String,
+    #[serde(default)]
+    directory_name: Option<String>,
+    #[serde(default)]
+    parent_dir: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -109,6 +143,11 @@ pub fn build_router(state: &AppState) -> Router {
         .route("/index.html", get(serve_workbench_index))
         .route("/ws/vscode", get(upgrade_vscode_ws))
         .route("/api/preview/*path", get(serve_workspace_preview))
+        .route("/api/localhost/ports", get(list_localhost_ports))
+        .route("/api/system/runtimes", get(get_system_runtimes))
+        .route("/api/git/clone", post(handle_git_clone))
+        .route("/proxy/localhost/:port", any(proxy_localhost_root))
+        .route("/proxy/localhost/:port/*path", any(proxy_localhost_subpath))
         .route("/extensions-static/*path", get(serve_extension_asset))
         .route("/*path", get(serve_workbench_asset))
         .with_state(state.clone());
@@ -316,11 +355,10 @@ async fn serve_workspace_preview(
     );
     if is_html && query.debug.unwrap_or(false) {
         let html = String::from_utf8_lossy(&bytes);
-        let bridge_script = "<script>(function(){if(window.__CD_PREVIEW_HOOK__)return;window.__CD_PREVIEW_HOOK__=true;function ser(v){if(v===null)return'null';if(v===undefined)return'undefined';if(v instanceof Error)return v.stack||v.message||String(v);if(typeof v==='object'){try{return JSON.stringify(v);}catch(_){return String(v);}}return String(v);}function send(lvl,args){try{window.parent.postMessage({__cdPreviewLog:true,level:lvl,text:args.map(ser).join(' ')},window.location.origin);}catch(_){}}['log','info','warn','error'].forEach(function(k){var orig=console[k];console[k]=function(){var a=Array.prototype.slice.call(arguments);send(k,a);if(orig)return orig.apply(console,a);};});window.addEventListener('error',function(e){send('error',[e.message+(e.lineno?' (L'+e.lineno+':'+e.colno+')':'')]);});window.addEventListener('unhandledrejection',function(e){send('error',['Unhandled rejection: '+ser(e.reason)]);});})();</script>";
         let patched = if let Some(pos) = html.to_ascii_lowercase().find("</head>") {
-            format!("{}{}{}", &html[..pos], bridge_script, &html[pos..])
+            format!("{}{}{}", &html[..pos], PREVIEW_CONSOLE_HOOK_SCRIPT, &html[pos..])
         } else {
-            format!("{bridge_script}{html}")
+            format!("{PREVIEW_CONSOLE_HOOK_SCRIPT}{html}")
         };
         bytes = patched.into_bytes();
     }
@@ -331,6 +369,490 @@ async fn serve_workspace_preview(
         .header(header::CACHE_CONTROL, "no-store")
         .body(axum::body::Body::from(bytes))
         .unwrap_or_else(|_| (StatusCode::INTERNAL_SERVER_ERROR, "Response error").into_response())
+}
+
+async fn list_localhost_ports(
+    State(state): State<AppState>,
+    Query(query): Query<LocalhostPortsQuery>,
+) -> Json<Value> {
+    let self_port = state.config.bound_port();
+    let proxy_port = state.config.proxy_port();
+    let mut candidates: BTreeSet<u16> = DEFAULT_DEV_PORTS.iter().copied().collect();
+
+    if let Some(extra) = query.extra.as_deref() {
+        for tok in extra.split(',') {
+            if let Ok(p) = tok.trim().parse::<u16>() {
+                if p >= 1024 {
+                    candidates.insert(p);
+                }
+            }
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    for proc_file in ["/proc/net/tcp", "/proc/net/tcp6"] {
+        if let Ok(content) = fs::read_to_string(proc_file) {
+            for port in parse_proc_net_listening_ports(&content) {
+                if port >= 1024 {
+                    candidates.insert(port);
+                }
+            }
+        }
+    }
+
+    candidates.remove(&self_port);
+    if proxy_port > 0 {
+        candidates.remove(&proxy_port);
+    }
+
+    let probes = candidates.into_iter().map(|port| async move {
+        let ok = time::timeout(
+            Duration::from_millis(90),
+            TcpStream::connect(("127.0.0.1", port)),
+        )
+        .await
+        .is_ok_and(|res| res.is_ok());
+        ok.then_some(port)
+    });
+
+    let active: Vec<Value> = join_all(probes)
+        .await
+        .into_iter()
+        .flatten()
+        .map(|port| {
+            json!({
+                "port": port,
+                "url": format!("http://127.0.0.1:{port}/"),
+                "proxy_url": format!("/proxy/localhost/{port}/")
+            })
+        })
+        .collect();
+
+    Json(json!({ "ports": active }))
+}
+
+#[cfg(any(target_os = "linux", test))]
+fn parse_proc_net_listening_ports(content: &str) -> Vec<u16> {
+    let mut ports = Vec::new();
+    for line in content.lines().skip(1) {
+        let cols: Vec<&str> = line.split_whitespace().collect();
+        if cols.len() < 4 || cols[3] != "0A" {
+            continue;
+        }
+        let Some((addr_hex, port_hex)) = cols[1].split_once(':') else {
+            continue;
+        };
+        let is_local_or_any = addr_hex == "00000000"
+            || addr_hex == "0100007F"
+            || addr_hex == "00000000000000000000000000000000"
+            || addr_hex == "00000000000000000000000001000000"
+            || addr_hex == "0000000000000000FFFF00000100007F";
+        if !is_local_or_any {
+            continue;
+        }
+        if let Ok(port) = u16::from_str_radix(port_hex, 16) {
+            if port > 0 {
+                ports.push(port);
+            }
+        }
+    }
+    ports
+}
+
+async fn proxy_localhost_root(
+    State(state): State<AppState>,
+    AxumPath(port): AxumPath<u16>,
+    request: Request,
+) -> Response {
+    proxy_localhost_inner(state, port, String::new(), request).await
+}
+
+async fn proxy_localhost_subpath(
+    State(state): State<AppState>,
+    AxumPath((port, subpath)): AxumPath<(u16, String)>,
+    request: Request,
+) -> Response {
+    proxy_localhost_inner(state, port, subpath, request).await
+}
+
+async fn proxy_localhost_inner(
+    state: AppState,
+    port: u16,
+    subpath: String,
+    request: Request,
+) -> Response {
+    let self_port = state.config.bound_port();
+    let proxy_port = state.config.proxy_port();
+    if port < 1024 || port == self_port || (proxy_port > 0 && port == proxy_port) {
+        return (
+            StatusCode::FORBIDDEN,
+            "Blocked loopback proxy target port",
+        )
+            .into_response();
+    }
+
+    let method = request.method().clone();
+    let req_headers = request.headers().clone();
+    let filtered_query = request
+        .uri()
+        .query()
+        .map(|raw_q| {
+            let pairs: Vec<(String, String)> = url::form_urlencoded::parse(raw_q.as_bytes())
+                .filter(|(k, _)| k != "token")
+                .map(|(k, v)| (k.into_owned(), v.into_owned()))
+                .collect();
+            url::form_urlencoded::Serializer::new(String::new())
+                .extend_pairs(pairs)
+                .finish()
+        })
+        .unwrap_or_default();
+
+    let clean_sub = subpath.trim_start_matches('/');
+    let mut target_url = format!("http://127.0.0.1:{port}/{clean_sub}");
+    if !filtered_query.is_empty() {
+        target_url.push('?');
+        target_url.push_str(&filtered_query);
+    }
+
+    let req_method = match reqwest::Method::from_bytes(method.as_str().as_bytes()) {
+        Ok(m) => m,
+        Err(_) => return (StatusCode::BAD_REQUEST, "Unsupported HTTP method").into_response(),
+    };
+
+    let Ok(body_bytes) = axum::body::to_bytes(request.into_body(), MAX_PROXY_BODY_BYTES).await
+    else {
+        return (StatusCode::PAYLOAD_TOO_LARGE, "Request body too large").into_response();
+    };
+
+    let mut upstream_req = LOCALHOST_PROXY_CLIENT.request(req_method, &target_url);
+    for (name, val) in &req_headers {
+        let lower = name.as_str().to_ascii_lowercase();
+        if matches!(
+            lower.as_str(),
+            "host"
+                | "cookie"
+                | "authorization"
+                | "x-codedroid-token"
+                | "accept-encoding"
+                | "connection"
+                | "content-length"
+                | "transfer-encoding"
+        ) {
+            continue;
+        }
+        if let Ok(v) = val.to_str() {
+            upstream_req = upstream_req.header(name.as_str(), v);
+        }
+    }
+    if !body_bytes.is_empty() {
+        upstream_req = upstream_req.body(body_bytes);
+    }
+
+    let upstream = match upstream_req.send().await {
+        Ok(resp) => resp,
+        Err(err) => {
+            let body = format!(
+                "<!doctype html><html><body style='margin:0;padding:24px;font-family:system-ui,sans-serif;background:#0e0e10;color:#e4e4e7'>\
+                 <h3 style='margin:0 0 8px'>Localhost :{port} belum merespons</h3>\
+                 <p style='color:#9898a3;font-size:13px;line-height:1.5'>Pastikan dev server berjalan di port {port} (mis. <code>npm run dev</code>, <code>python3 -m http.server {port}</code>, atau <code>node server.js</code>).</p>\
+                 <pre style='color:#f87171;font-size:12px;white-space:pre-wrap'>{}</pre></body></html>",
+                html_escape(&err.to_string())
+            );
+            return (StatusCode::BAD_GATEWAY, Html(body)).into_response();
+        }
+    };
+
+    let status = StatusCode::from_u16(upstream.status().as_u16()).unwrap_or(StatusCode::OK);
+    let upstream_headers = upstream.headers().clone();
+    let content_type = upstream_headers
+        .get(header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+
+    let Ok(raw_body) = upstream.bytes().await else {
+        return (StatusCode::BAD_GATEWAY, "Failed reading localhost response").into_response();
+    };
+
+    let final_body = if content_type.contains("text/html") {
+        let html = String::from_utf8_lossy(&raw_body);
+        let lower = html.to_ascii_lowercase();
+        let base_tag = if lower.contains("<base ") {
+            String::new()
+        } else {
+            format!("<base href=\"/proxy/localhost/{port}/\">")
+        };
+        let inject = format!("{base_tag}{PREVIEW_CONSOLE_HOOK_SCRIPT}");
+        let patched = if let Some(pos) = lower.find("<head>") {
+            let end = pos + "<head>".len();
+            format!("{}{inject}{}", &html[..end], &html[end..])
+        } else if let Some(pos) = lower.find("</head>") {
+            format!("{}{inject}{}", &html[..pos], &html[pos..])
+        } else {
+            format!("{inject}{html}")
+        };
+        bytes::Bytes::from(patched.into_bytes())
+    } else {
+        raw_body
+    };
+
+    let mut builder = Response::builder().status(status);
+    let proxy_prefix = format!("/proxy/localhost/{port}");
+    for (name, val) in &upstream_headers {
+        let lower = name.as_str().to_ascii_lowercase();
+        if matches!(
+            lower.as_str(),
+            "transfer-encoding"
+                | "connection"
+                | "content-length"
+                | "content-encoding"
+                | "x-frame-options"
+                | "content-security-policy"
+                | "content-security-policy-report-only"
+        ) {
+            continue;
+        }
+        if lower == "location" {
+            if let Ok(loc) = val.to_str() {
+                let rewritten = rewrite_localhost_redirect(loc, port, &proxy_prefix);
+                if let Ok(hv) = HeaderValue::from_str(&rewritten) {
+                    builder = builder.header(header::LOCATION, hv);
+                }
+            }
+            continue;
+        }
+        if let (Ok(hn), Ok(hv)) = (
+            HeaderName::from_bytes(name.as_str().as_bytes()),
+            HeaderValue::from_bytes(val.as_bytes()),
+        ) {
+            builder = builder.header(hn, hv);
+        }
+    }
+    builder = builder.header(header::CACHE_CONTROL, "no-store");
+
+    builder
+        .body(Body::from(final_body))
+        .unwrap_or_else(|_| (StatusCode::INTERNAL_SERVER_ERROR, "Proxy build error").into_response())
+}
+
+fn rewrite_localhost_redirect(location: &str, port: u16, proxy_prefix: &str) -> String {
+    let trimmed = location.trim();
+    for origin in [
+        format!("http://127.0.0.1:{port}"),
+        format!("http://localhost:{port}"),
+    ] {
+        if let Some(rest) = trimmed.strip_prefix(&origin) {
+            let suffix = if rest.is_empty() { "/" } else { rest };
+            return format!("{proxy_prefix}{suffix}");
+        }
+    }
+    if trimmed.starts_with('/') && !trimmed.starts_with("//") {
+        return format!("{proxy_prefix}{trimmed}");
+    }
+    trimmed.to_string()
+}
+
+async fn get_system_runtimes(State(state): State<AppState>) -> Json<Value> {
+    let cfg = &state.config;
+    let git_https = cfg.prefix_dir.join("libexec/git-core/git-remote-https").exists()
+        || cfg.native_lib_dir.join("libgitremotehttp.so").is_file();
+    let npm_ready = cfg.lib_dir.join("npm/bin/npm-cli.js").is_file();
+    let py_stdlib = cfg.lib_dir.join("runtimes/python-stdlib.zip").is_file();
+    let go_stdlib = cfg.lib_dir.join("go/src").is_dir();
+
+    Json(json!({
+        "workspace": cfg.default_workspace_dir.to_string_lossy(),
+        "prefix_dir": cfg.prefix_dir.to_string_lossy(),
+        "host": cfg.bind_host,
+        "port": cfg.bound_port(),
+        "runtimes": {
+            "agy": cfg.is_native_agy(),
+            "git": cfg.git_binary().is_some(),
+            "git_https": git_https,
+            "bash": cfg.bash_binary().is_some(),
+            "node": cfg.node_binary().is_some(),
+            "npm": npm_ready,
+            "python3": cfg.python_binary().is_some(),
+            "python_stdlib": py_stdlib,
+            "go": cfg.go_binary().is_some(),
+            "go_stdlib": go_stdlib,
+            "yaegi": cfg.yaegi_binary().is_some(),
+            "rg": cfg.native_lib_dir.join("librg.so").is_file() || cfg.bin_dir.join("rg").exists()
+        }
+    }))
+}
+
+async fn handle_git_clone(
+    State(state): State<AppState>,
+    Json(req): Json<GitCloneRequest>,
+) -> Response {
+    let raw_url = req.url.trim();
+    if raw_url.is_empty()
+        || raw_url.starts_with('-')
+        || (!raw_url.starts_with("https://") && !raw_url.starts_with("http://"))
+    {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({
+                "code": "INVALID_GIT_URL",
+                "message": "URL repository harus diawali https:// atau http://"
+            })),
+        )
+            .into_response();
+    }
+
+    let Some(git_bin) = state.config.git_binary() else {
+        return (
+            StatusCode::SERVICE_UNAVAILABLE,
+            Json(json!({
+                "code": "GIT_UNAVAILABLE",
+                "message": "Binary git belum tersedia di sandbox"
+            })),
+        )
+            .into_response();
+    };
+
+    let parent_raw = req
+        .parent_dir
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(|| state.config.default_workspace_dir.clone());
+    let Ok(parent_canon) = fs::canonicalize(&parent_raw) else {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({
+                "code": "INVALID_PARENT_DIR",
+                "message": "Folder tujuan tidak ditemukan"
+            })),
+        )
+            .into_response();
+    };
+    if state
+        .config
+        .sensitive_directories()
+        .iter()
+        .any(|d| parent_canon.starts_with(d))
+    {
+        return (
+            StatusCode::FORBIDDEN,
+            Json(json!({
+                "code": "FORBIDDEN_DIR",
+                "message": "Folder tujuan tidak diizinkan"
+            })),
+        )
+            .into_response();
+    }
+
+    let inferred_name = req
+        .directory_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToOwned::to_owned)
+        .unwrap_or_else(|| {
+            raw_url
+                .trim_end_matches('/')
+                .rsplit('/')
+                .next()
+                .unwrap_or("repo")
+                .trim_end_matches(".git")
+                .to_string()
+        });
+    let safe_name: String = inferred_name
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
+        .collect();
+    if safe_name.is_empty() || safe_name == "." || safe_name == ".." {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({
+                "code": "INVALID_DIR_NAME",
+                "message": "Nama folder repository tidak valid"
+            })),
+        )
+            .into_response();
+    }
+
+    let target_dir = parent_canon.join(&safe_name);
+    if target_dir.exists() {
+        return (
+            StatusCode::CONFLICT,
+            Json(json!({
+                "code": "DIR_EXISTS",
+                "message": format!("Folder '{}' sudah ada di {}", safe_name, parent_canon.display())
+            })),
+        )
+            .into_response();
+    }
+
+    let mut cmd = Command::new(&git_bin);
+    cmd.args(["clone", "--depth", "1", "--", raw_url])
+        .arg(&target_dir)
+        .current_dir(&parent_canon)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .kill_on_drop(true);
+    for (k, v) in state.config.child_env() {
+        cmd.env(k, v);
+    }
+
+    let output = match time::timeout(Duration::from_secs(90), cmd.output()).await {
+        Ok(Ok(out)) => out,
+        Ok(Err(err)) => {
+            return (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({
+                    "code": "GIT_CLONE_FAILED",
+                    "message": format!("Gagal menjalankan git clone: {err}")
+                })),
+            )
+                .into_response();
+        }
+        Err(_) => {
+            return (
+                StatusCode::GATEWAY_TIMEOUT,
+                Json(json!({
+                    "code": "GIT_CLONE_TIMEOUT",
+                    "message": "git clone melebihi batas waktu 90 detik"
+                })),
+            )
+                .into_response();
+        }
+    };
+
+    let combined = format!(
+        "{}\n{}",
+        String::from_utf8_lossy(&output.stdout).trim(),
+        String::from_utf8_lossy(&output.stderr).trim()
+    )
+    .trim()
+    .to_string();
+
+    if !output.status.success() {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({
+                "code": "GIT_CLONE_ERROR",
+                "message": if combined.is_empty() { "git clone gagal".to_string() } else { combined }
+            })),
+        )
+            .into_response();
+    }
+
+    (
+        StatusCode::OK,
+        Json(json!({
+            "ok": true,
+            "name": safe_name,
+            "path": target_dir.to_string_lossy(),
+            "output": combined
+        })),
+    )
+        .into_response()
 }
 
 async fn try_serve_from_root(root: &Path, raw_rel: &str, accepts_br: bool) -> Option<Response> {
@@ -419,7 +941,10 @@ fn client_accepts_brotli(headers: &HeaderMap) -> bool {
 }
 
 fn is_uncached_asset(rel: &Path) -> bool {
-    if rel.file_name().and_then(|n| n.to_str()) == Some("product.json") {
+    if matches!(
+        rel.file_name().and_then(|n| n.to_str()),
+        Some("product.json" | "antigravity.css" | "antigravity.js" | "mobile-bridge.js")
+    ) {
         return true;
     }
     matches!(
@@ -558,25 +1083,26 @@ fn inject_codedroid_bootstrap(html: &str, workspace: &str, port: u16) -> String 
     .replace('\u{2028}', "\\u2028")
     .replace('\u{2029}', "\\u2029");
 
+    let is_standalone_agy = html.contains("data-antigravity-app=");
     let mut head_snippet = String::new();
     if !html.contains("__CODEDROID_CONFIG__") {
         head_snippet.push_str(&format!(
             "<script>window.__CODEDROID_CONFIG__={config_json};</script>"
         ));
     }
-    if !html.contains("agent-board.css") {
+    if !is_standalone_agy && !html.contains("agent-board.css") {
         head_snippet.push_str(
             "<link rel=\"stylesheet\" href=\"/out/vs/code/browser/workbench/agent-board.css\">",
         );
     }
 
     let mut body_snippet = String::new();
-    if !html.contains("mobile-bridge.js") {
+    if !is_standalone_agy && !html.contains("mobile-bridge.js") {
         body_snippet.push_str(
             "<script defer src=\"/out/vs/code/browser/workbench/mobile-bridge.js\"></script>",
         );
     }
-    if !html.contains("agent-board.js") {
+    if !is_standalone_agy && !html.contains("agent-board.js") {
         body_snippet.push_str(
             "<script defer src=\"/out/vs/code/browser/workbench/agent-board.js\"></script>",
         );
@@ -802,5 +1328,24 @@ mod tests {
 
         h.insert(header::ACCEPT_ENCODING, HeaderValue::from_static("gzip, br;q=0"));
         assert!(!client_accepts_brotli(&h));
+    }
+
+    #[test]
+    fn parses_proc_net_tcp_listening_ports_and_rewrites_proxy_redirects() {
+        let sample = "  sl  local_address rem_address   st tx_queue rx_queue\n\
+                       0: 0100007F:1435 00000000:0000 0A 00000000:00000000\n\
+                       1: 00000000:0BB8 00000000:0000 0A 00000000:00000000\n\
+                       2: 0100007F:1F40 0100007F:C000 01 00000000:00000000\n";
+        let ports = parse_proc_net_listening_ports(sample);
+        assert_eq!(ports, vec![5173, 3000]);
+
+        assert_eq!(
+            rewrite_localhost_redirect("http://localhost:5173/dashboard", 5173, "/proxy/localhost/5173"),
+            "/proxy/localhost/5173/dashboard"
+        );
+        assert_eq!(
+            rewrite_localhost_redirect("/login", 3000, "/proxy/localhost/3000"),
+            "/proxy/localhost/3000/login"
+        );
     }
 }

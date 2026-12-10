@@ -1,0 +1,416 @@
+<!doctype html>
+<html lang="en" data-antigravity-app="1">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover" />
+  <meta name="theme-color" content="#0d0d10" />
+  <title>Antigravity</title>
+  <link rel="stylesheet" href="/antigravity.css" />
+</head>
+<body>
+  <div id="agy-app" class="agy-shell">
+    <!-- Scrim for mobile slide-over drawers -->
+    <div id="agy-scrim" class="agy-scrim" aria-hidden="true"></div>
+
+    <!-- Left-Hand Sidebar (1:1 Antigravity 2.0 PC Rail) -->
+    <aside id="agy-sidebar" class="agy-sidebar" aria-label="Antigravity Navigation">
+      <div class="agy-sb-head">
+        <div class="agy-brand">
+          <span class="agy-brand-mark" id="agy-brand-mark"></span>
+          <span class="agy-brand-name">Antigravity</span>
+        </div>
+        <button type="button" class="agy-icon-btn" id="agy-sb-close" title="Close sidebar" aria-label="Close sidebar">&#x2715;</button>
+      </div>
+
+      <div class="agy-sb-top-actions">
+        <button type="button" class="agy-new-btn" id="agy-sb-new">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg>
+          <span>New Conversation</span>
+        </button>
+      </div>
+
+      <!-- Active Project / Workspace Card -->
+      <div class="agy-sb-section">
+        <div class="agy-sb-label-row">
+          <span class="agy-sb-label">PROJECT</span>
+          <div class="agy-sb-mini-actions">
+            <button type="button" class="agy-text-btn" id="agy-btn-clone" title="Clone Git repository">Clone</button>
+            <button type="button" class="agy-text-btn" id="agy-btn-switch-ws" title="Open another folder">Open</button>
+          </div>
+        </div>
+        <button type="button" class="agy-ws-card" id="agy-ws-card" title="Browse or switch workspace">
+          <span class="agy-ws-ico">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg>
+          </span>
+          <span class="agy-ws-meta">
+            <span class="agy-ws-name" id="agy-sb-ws-name">workspace</span>
+            <span class="agy-ws-path" id="agy-sb-ws-path">/workspace</span>
+          </span>
+        </button>
+        <button type="button" class="agy-storage-banner is-hidden" id="agy-btn-storage">
+          <span>Grant All Files Access (/storage)</span>
+        </button>
+      </div>
+
+      <!-- Quick Auxiliary Surfaces -->
+      <div class="agy-sb-section agy-sb-surfaces">
+        <span class="agy-sb-label">WORKBENCH</span>
+        <div class="agy-surface-grid">
+          <button type="button" class="agy-surface-btn" data-open-aux="preview">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><path d="M2 12h20"/><path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"/></svg>
+            <span>Preview</span>
+            <span class="agy-dot-badge is-hidden" id="agy-sb-port-dot"></span>
+          </button>
+          <button type="button" class="agy-surface-btn" data-open-aux="files">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/></svg>
+            <span>Files</span>
+            <span class="agy-count-badge is-hidden" id="agy-sb-files-count">0</span>
+          </button>
+          <button type="button" class="agy-surface-btn" data-open-aux="terminal">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><polyline points="4 17 10 11 4 5"/><line x1="12" y1="19" x2="20" y2="19"/></svg>
+            <span>Terminal</span>
+          </button>
+          <button type="button" class="agy-surface-btn" data-open-aux="run">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="6 4 20 12 6 20 6 4"/></svg>
+            <span>Run</span>
+          </button>
+        </div>
+      </div>
+
+      <!-- Conversations List -->
+      <div class="agy-sb-convs-wrap">
+        <div class="agy-sb-label-row">
+          <span class="agy-sb-label">CONVERSATIONS</span>
+        </div>
+        <div class="agy-sb-search-box">
+          <input type="text" id="agy-sb-search" class="agy-sb-search" placeholder="Filter conversations…" autocomplete="off" />
+        </div>
+        <div id="agy-sb-threads" class="agy-sb-threads"></div>
+      </div>
+
+      <!-- Pinned Sidebar Footer (1:1 Antigravity PC: Models & Quota + Settings) -->
+      <div class="agy-sb-footer">
+        <button type="button" class="agy-quota-mini" id="agy-sb-usage">
+          <div class="agy-quota-mini-top">
+            <span class="agy-quota-mini-label">
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 20V10"/><path d="M12 20V4"/><path d="M6 20v-6"/></svg>
+              <span>Models &amp; Quota</span>
+            </span>
+            <span class="agy-tier-pill is-hidden" id="agy-sb-tier-pill">PRO</span>
+          </div>
+          <div class="agy-quota-mini-track">
+            <div class="agy-quota-mini-fill" id="agy-sb-quota-fill" style="width:100%"></div>
+          </div>
+          <div class="agy-quota-mini-sub" id="agy-sb-quota-sub">Tap to view live usage &amp; reset timers</div>
+        </button>
+
+        <div class="agy-sb-foot-row">
+          <button type="button" class="agy-foot-btn" id="agy-sb-settings">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
+            <span>Settings &amp; Runtimes</span>
+          </button>
+        </div>
+      </div>
+    </aside>
+
+    <!-- Center Main Surface (1:1 Antigravity 2.0 Chat Canvas) -->
+    <main class="agy-main">
+      <header class="agy-topbar">
+        <div class="agy-topbar-left">
+          <button type="button" class="agy-icon-btn" id="agy-btn-sidebar" title="Toggle Sidebar" aria-label="Toggle Sidebar">
+            <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2"/><line x1="9" y1="4" x2="9" y2="20"/></svg>
+          </button>
+          <button type="button" class="agy-title-btn" id="agy-btn-thread-menu" title="Conversation">
+            <span class="agy-title-text" id="agy-thread-title">New Conversation</span>
+            <span class="agy-title-ws" id="agy-topbar-ws">workspace</span>
+          </button>
+        </div>
+
+        <div class="agy-topbar-right">
+          <button type="button" class="agy-live-port-pill is-hidden" id="agy-live-port-pill" title="Open Localhost Live Preview">
+            <span class="agy-live-dot"></span>
+            <span id="agy-live-port-text">:5173</span>
+          </button>
+          <button type="button" class="agy-icon-btn" id="agy-btn-usage-top" title="Models &amp; Quota (/usage)" aria-label="Models and Quota">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 20V10"/><path d="M12 20V4"/><path d="M6 20v-6"/></svg>
+          </button>
+          <button type="button" class="agy-icon-btn" id="agy-btn-aux" title="Preview, Files &amp; Terminal" aria-label="Toggle Workbench Pane">
+            <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2"/><line x1="15" y1="4" x2="15" y2="20"/></svg>
+            <span class="agy-btn-badge is-hidden" id="agy-aux-badge"></span>
+          </button>
+          <button type="button" class="agy-icon-btn" id="agy-btn-new-top" title="New Conversation" aria-label="New Conversation">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg>
+          </button>
+          <button type="button" class="agy-account-btn" id="agy-btn-account" title="Account">
+            <span class="agy-avatar is-guest" id="agy-avatar">
+              <img class="agy-avatar-img" id="agy-avatar-img" alt="" referrerpolicy="no-referrer" style="display:none" />
+              <span id="agy-avatar-letter">G</span>
+              <span class="agy-avatar-dot" id="agy-status-dot"></span>
+            </span>
+            <span class="agy-tier-pill is-hidden" id="agy-top-tier-pill"></span>
+          </button>
+        </div>
+
+        <div class="agy-top-popover is-hidden" id="agy-top-popover"></div>
+      </header>
+
+      <!-- Toast banner -->
+      <div class="agy-toast is-hidden" id="agy-toast">
+        <span id="agy-toast-text"></span>
+        <button type="button" class="agy-toast-close" id="agy-toast-close" aria-label="Close">&times;</button>
+      </div>
+
+      <!-- Unauthenticated Sign-In Gate (1:1 Antigravity PC) -->
+      <section class="agy-lock-screen" id="agy-lock-screen">
+        <div class="agy-lock-card">
+          <div class="agy-lock-logo" id="agy-lock-logo"></div>
+          <h1>Sign in to Antigravity</h1>
+          <p>Masuk dengan akun Google Anda — semua model, kuota langganan Pro/Ultra, dan agen berjalan langsung di perangkat Anda.</p>
+          <div class="agy-lock-error is-hidden" id="agy-lock-error"></div>
+          <div class="agy-lock-actions">
+            <button type="button" class="agy-google-btn" id="agy-btn-login">
+              <svg width="18" height="18" viewBox="0 0 24 24" aria-hidden="true">
+                <path fill="#4285F4" d="M23.49 12.27c0-.79-.07-1.55-.2-2.27H12v4.3h6.44a5.5 5.5 0 0 1-2.39 3.61v3h3.87c2.26-2.08 3.57-5.15 3.57-8.64z"/>
+                <path fill="#34A853" d="M12 24c3.24 0 5.95-1.07 7.93-2.91l-3.87-3c-1.07.72-2.44 1.15-4.06 1.15-3.12 0-5.77-2.11-6.71-4.95H1.29v3.1A12 12 0 0 0 12 24z"/>
+                <path fill="#FBBC05" d="M5.29 14.29A7.2 7.2 0 0 1 4.91 12c0-.79.14-1.56.38-2.29v-3.1H1.29A12 12 0 0 0 0 12c0 1.94.46 3.77 1.29 5.39l4-3.1z"/>
+                <path fill="#EA4335" d="M12 4.75c1.76 0 3.34.61 4.59 1.8l3.44-3.44C17.94 1.19 15.23 0 12 0A12 12 0 0 0 1.29 6.61l4 3.1c.94-2.84 3.59-4.96 6.71-4.96z"/>
+              </svg>
+              <span id="agy-btn-login-text">Continue with Google</span>
+            </button>
+            <button type="button" class="agy-btn-secondary is-hidden" id="agy-btn-check-auth">Cek Status Login</button>
+          </div>
+        </div>
+      </section>
+
+      <!-- Authenticated Chat Canvas -->
+      <section class="agy-canvas is-hidden" id="agy-canvas">
+        <div class="agy-stream" id="agy-stream"></div>
+
+        <div class="agy-bottom-dock">
+          <!-- Pending Modified Files Review Bar (1:1 Antigravity PC) -->
+          <div class="agy-review-bar is-hidden" id="agy-review-bar"></div>
+
+          <!-- Composer Wrapper -->
+          <div class="agy-composer-wrap">
+            <div class="agy-popover is-hidden" id="agy-popover" role="listbox"></div>
+
+            <div class="agy-composer-box">
+              <div class="agy-composer-top">
+                <button type="button" class="agy-ctx-pill" id="agy-ctx-ws" title="Browse workspace files">
+                  <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg>
+                  <span id="agy-ctx-ws-name">workspace</span>
+                </button>
+                <div class="agy-ctx-right">
+                  <button type="button" class="agy-ctx-pill agy-ctx-preview is-hidden" id="agy-ctx-localhost">
+                    <span class="agy-live-dot"></span>
+                    <span id="agy-ctx-localhost-label">localhost</span>
+                  </button>
+                </div>
+              </div>
+
+              <div class="agy-chips" id="agy-chips"></div>
+
+              <textarea
+                id="agy-prompt"
+                class="agy-textarea"
+                rows="1"
+                placeholder="Ask anything, @ to mention, / for workflows"
+                autocomplete="off"
+              ></textarea>
+
+              <div class="agy-composer-foot">
+                <div class="agy-composer-left">
+                  <button type="button" class="agy-plus-btn" id="agy-btn-attach" title="Attach files or terminal context" aria-label="Attach">+</button>
+                  <button type="button" class="agy-pill-select" id="agy-btn-mode" title="Execution Mode">
+                    <span id="agy-mode-label">Planning</span>
+                    <span class="agy-chev">&#x25be;</span>
+                  </button>
+                  <button type="button" class="agy-pill-select agy-model-pill" id="agy-btn-model" aria-haspopup="listbox">
+                    <span class="agy-model-name" id="agy-model-label">Auto</span>
+                    <span class="agy-effort-badge" id="agy-effort-label"></span>
+                    <span class="agy-chev">&#x25b4;</span>
+                  </button>
+                </div>
+                <button type="button" class="agy-send-btn" id="agy-btn-send" aria-label="Send">
+                  <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M12 19V5"/><path d="m5 12 7-7 7 7"/></svg>
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+    </main>
+
+    <!-- Right Auxiliary Pane (1:1 Antigravity 2.0: Preview / Files / Terminal / Run) -->
+    <aside id="agy-aux" class="agy-aux" aria-label="Antigravity Auxiliary Pane">
+      <div class="agy-aux-head">
+        <div class="agy-aux-tabs" role="tablist">
+          <button type="button" class="agy-aux-tab is-active" data-aux-tab="preview" role="tab">
+            <span>Preview</span>
+            <span class="agy-dot-badge is-hidden" id="agy-tab-port-dot"></span>
+          </button>
+          <button type="button" class="agy-aux-tab" data-aux-tab="files" role="tab">
+            <span>Files</span>
+            <span class="agy-count-badge is-hidden" id="agy-tab-files-count">0</span>
+          </button>
+          <button type="button" class="agy-aux-tab" data-aux-tab="terminal" role="tab">
+            <span>Terminal</span>
+          </button>
+          <button type="button" class="agy-aux-tab" data-aux-tab="run" role="tab">
+            <span>Run</span>
+          </button>
+        </div>
+        <button type="button" class="agy-icon-btn" id="agy-aux-close" title="Close pane" aria-label="Close pane">&#x2715;</button>
+      </div>
+
+      <!-- TAB 1: Localhost & HTML Live Preview Browser -->
+      <section class="agy-aux-pane" id="agy-pane-preview">
+        <div class="agy-prev-ports-bar" id="agy-prev-ports-bar">
+          <div class="agy-prev-ports-list" id="agy-prev-ports-list"></div>
+          <button type="button" class="agy-mini-btn" id="agy-prev-scan-btn" title="Scan localhost ports">&#x21bb; Scan</button>
+        </div>
+
+        <form class="agy-prev-url-bar" id="agy-prev-url-form">
+          <button type="button" class="agy-icon-btn-sm" id="agy-prev-reload" title="Reload preview">&#x21bb;</button>
+          <input type="text" id="agy-prev-url-input" class="agy-prev-url-input" placeholder="localhost:5173, 3000, atau index.html…" autocomplete="off" />
+          <button type="submit" class="agy-mini-btn is-accent">Go</button>
+        </form>
+
+        <div class="agy-prev-toolbar">
+          <button type="button" class="agy-chip-toggle is-active" id="agy-prev-mode-direct" title="Load http://127.0.0.1:PORT directly (Vite HMR / Next.js)">Direct</button>
+          <button type="button" class="agy-chip-toggle" id="agy-prev-mode-proxy" title="Proxy via Rust to capture DevTools console &amp; bypass X-Frame-Options">Proxy + Log</button>
+          <button type="button" class="agy-chip-toggle" id="agy-prev-viewport-btn" title="Toggle Mobile / Desktop 1024px viewport">Mobile</button>
+          <button type="button" class="agy-chip-toggle" id="agy-prev-console-btn">
+            <span>Console</span>
+            <span class="agy-err-count is-hidden" id="agy-prev-err-count">0</span>
+          </button>
+          <div style="flex:1"></div>
+          <button type="button" class="agy-mini-btn" id="agy-prev-external" title="Open in external Chrome">&#x2197;</button>
+        </div>
+
+        <div class="agy-prev-stage" id="agy-prev-stage">
+          <div class="agy-prev-empty" id="agy-prev-empty">
+            <div class="agy-prev-empty-ico">
+              <svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><path d="M2 12h20"/><path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"/></svg>
+            </div>
+            <h4>Localhost &amp; Live Preview</h4>
+            <p>Jalankan dev server (<code>npm run dev</code>, <code>vite</code>, <code>python3 -m http.server</code>, <code>node server.js</code>) atau pilih file HTML di bawah — port localhost langsung terdeteksi otomatis.</p>
+            <div class="agy-prev-quick-files" id="agy-prev-quick-files"></div>
+          </div>
+          <iframe
+            id="agy-prev-iframe"
+            class="agy-prev-iframe is-hidden"
+            sandbox="allow-scripts allow-forms allow-modals allow-same-origin allow-popups"
+            title="Localhost Live Preview"
+          ></iframe>
+        </div>
+
+        <div class="agy-prev-console is-hidden" id="agy-prev-console">
+          <div class="agy-prev-console-head">
+            <span>DevTools Console</span>
+            <div class="agy-prev-console-actions">
+              <button type="button" class="agy-mini-btn is-accent is-hidden" id="agy-prev-fix-btn">&#x2726; Fix with Agent</button>
+              <button type="button" class="agy-mini-btn" id="agy-prev-console-clear">Clear</button>
+            </div>
+          </div>
+          <div class="agy-prev-console-body" id="agy-prev-console-body"></div>
+        </div>
+      </section>
+
+      <!-- TAB 2: Workspace Files, Code Editor & Changes/Diffs -->
+      <section class="agy-aux-pane is-hidden" id="agy-pane-files">
+        <div class="agy-subtabs">
+          <button type="button" class="agy-subtab is-active" id="agy-files-tab-tree">Explorer</button>
+          <button type="button" class="agy-subtab" id="agy-files-tab-changes">Changes</button>
+          <div style="flex:1"></div>
+          <button type="button" class="agy-mini-btn" id="agy-files-new-btn">+ File</button>
+          <button type="button" class="agy-mini-btn" id="agy-files-refresh-btn">&#x21bb;</button>
+        </div>
+
+        <div id="agy-files-tree-view" class="agy-files-view">
+          <div class="agy-path-bar">
+            <button type="button" class="agy-mini-btn" id="agy-files-up">.. Up</button>
+            <span class="agy-path-text" id="agy-files-cwd"></span>
+          </div>
+          <div class="agy-file-list" id="agy-file-list"></div>
+        </div>
+
+        <div id="agy-files-editor-view" class="agy-files-view is-hidden">
+          <div class="agy-path-bar">
+            <button type="button" class="agy-mini-btn" id="agy-editor-back">&larr; Back</button>
+            <span class="agy-path-text" id="agy-editor-filename"></span>
+            <button type="button" class="agy-mini-btn" id="agy-editor-attach">+ Chat</button>
+            <button type="button" class="agy-mini-btn is-accent" id="agy-editor-save">Save</button>
+          </div>
+          <textarea id="agy-editor-textarea" class="agy-code-editor" spellcheck="false" autocomplete="off" autocorrect="off" autocapitalize="off"></textarea>
+        </div>
+
+        <div id="agy-files-changes-view" class="agy-files-view is-hidden">
+          <div class="agy-file-list" id="agy-changes-list"></div>
+        </div>
+      </section>
+
+      <!-- TAB 3: Interactive Git Bash Terminal -->
+      <section class="agy-aux-pane is-hidden" id="agy-pane-terminal">
+        <div class="agy-term-bar">
+          <div class="agy-term-chips">
+            <button type="button" class="agy-mini-btn" data-term-cmd="git status">git status</button>
+            <button type="button" class="agy-mini-btn" data-term-cmd="ls -la">ls -la</button>
+            <button type="button" class="agy-mini-btn" data-term-cmd="python3 -m http.server 8000">http :8000</button>
+            <button type="button" class="agy-mini-btn" id="agy-term-ctrlc">Ctrl+C</button>
+            <button type="button" class="agy-mini-btn" id="agy-term-keys-btn" title="Toggle hardware coding keybar">Keys</button>
+            <button type="button" class="agy-mini-btn" id="agy-term-restart" title="Restart shell">&#x21bb;</button>
+          </div>
+        </div>
+        <div class="agy-term-port-banner is-hidden" id="agy-term-port-banner">
+          <span id="agy-term-port-msg">Server detected on localhost</span>
+          <button type="button" class="agy-mini-btn is-accent" id="agy-term-port-open">Open Preview</button>
+        </div>
+        <pre class="agy-term-output" id="agy-term-output">Connecting to Git Bash…</pre>
+        <form class="agy-term-input-row" id="agy-term-form">
+          <span class="agy-term-prompt">$</span>
+          <input type="text" id="agy-term-input" class="agy-term-input" placeholder="git, node, npm, python3, go, yaegi, agy…" autocomplete="off" autocorrect="off" autocapitalize="off" />
+          <button type="submit" class="agy-mini-btn is-accent">Run</button>
+        </form>
+      </section>
+
+      <!-- TAB 4: Run & Debug -->
+      <section class="agy-aux-pane is-hidden" id="agy-pane-run">
+        <div class="agy-run-controls">
+          <div class="agy-run-row">
+            <select id="agy-run-target" class="agy-select" aria-label="Target"></select>
+            <button type="button" class="agy-mini-btn" id="agy-run-rescan" title="Rescan workspace">&#x21bb;</button>
+          </div>
+          <div class="agy-run-row is-hidden" id="agy-run-custom-row">
+            <input type="text" id="agy-run-custom-cmd" class="agy-input" placeholder="e.g. npm run dev, python3 app.py, yaegi main.go" />
+          </div>
+          <div class="agy-run-btns">
+            <button type="button" class="agy-btn-run" id="agy-run-start">&#x25B6; Run</button>
+            <button type="button" class="agy-btn-debug" id="agy-run-debug">&#x1F41E; Debug</button>
+            <button type="button" class="agy-btn-stop" id="agy-run-stop" disabled>&#x25A0; Stop</button>
+          </div>
+          <div class="agy-run-meta-row">
+            <span class="agy-run-status" id="agy-run-status">Idle</span>
+            <button type="button" class="agy-mini-btn" id="agy-run-clear">Clear</button>
+          </div>
+        </div>
+        <div class="agy-stepbar is-hidden" id="agy-run-stepbar"></div>
+        <pre class="agy-term-output" id="agy-run-console">Pilih file HTML, Node/TS, Python 3, Go, Bash, atau script package.json lalu tekan Run.</pre>
+        <form class="agy-term-input-row" id="agy-run-stdin-form">
+          <input type="text" id="agy-run-stdin" class="agy-term-input" placeholder="Stdin / debugger command…" autocomplete="off" />
+          <button type="submit" class="agy-mini-btn">Send</button>
+        </form>
+        <div class="agy-run-fix-bar is-hidden" id="agy-run-fix-bar">
+          <button type="button" class="agy-fix-cta" id="agy-run-fix-btn">&#x2726; Perbaiki Error dengan Antigravity</button>
+        </div>
+      </section>
+    </aside>
+
+    <!-- Full-Screen Modal Root (1:1 Models & Quota, Diff Viewer, File Browser, Settings, Git Clone) -->
+    <div id="agy-modal-root" class="agy-modal-root"></div>
+  </div>
+
+  <script defer src="/mobile-bridge.js"></script>
+  <script defer src="/antigravity.js"></script>
+</body>
+</html>
