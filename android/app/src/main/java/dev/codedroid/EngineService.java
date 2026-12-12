@@ -8,6 +8,7 @@ import android.app.Service;
 import android.content.Context;
 import android.content.Intent;
 import android.content.pm.ServiceInfo;
+import android.graphics.drawable.Icon;
 import android.os.Binder;
 import android.os.Build;
 import android.os.Handler;
@@ -52,7 +53,15 @@ public final class EngineService extends Service {
     public static void start(Context context) {
         Intent intent = new Intent(context, EngineService.class);
         intent.setAction(ACTION_START);
-        context.startForegroundService(intent);
+        try {
+            context.startForegroundService(intent);
+        } catch (Throwable err) {
+            Log.w(TAG, "startForegroundService failed, falling back to startService: " + err.getMessage());
+            try {
+                context.startService(intent);
+            } catch (Throwable ignored) {
+            }
+        }
     }
 
     @Override
@@ -113,6 +122,9 @@ public final class EngineService extends Service {
     }
 
     public void updateCachedAuthStatus(String statusJson) {
+        if (statusJson == null) {
+            return;
+        }
         EngineState snap = currentState;
         if (snap.kind == EngineState.Kind.READY && !statusJson.equals(snap.initialAuthStatusJson)) {
             publishState(snap.withAuthStatus(statusJson));
@@ -249,7 +261,7 @@ public final class EngineService extends Service {
         );
 
         Notification.Action stopAction = new Notification.Action.Builder(
-                null,
+                Icon.createWithResource(this, R.drawable.ic_codedroid_stat),
                 getString(R.string.engine_notif_stop),
                 stopPending
         ).build();
@@ -267,18 +279,26 @@ public final class EngineService extends Service {
     }
 
     private void promoteToForeground(String contentText) {
-        Notification notification = buildNotification(contentText);
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            startForeground(NOTIFICATION_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC);
-        } else {
-            startForeground(NOTIFICATION_ID, notification);
+        try {
+            Notification notification = buildNotification(contentText);
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                startForeground(NOTIFICATION_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC);
+            } else {
+                startForeground(NOTIFICATION_ID, notification);
+            }
+        } catch (Throwable err) {
+            Log.w(TAG, "Unable to promote EngineService to foreground: " + err.getMessage());
         }
     }
 
     private void updateNotification(String contentText) {
-        NotificationManager manager = getSystemService(NotificationManager.class);
-        if (manager != null) {
-            manager.notify(NOTIFICATION_ID, buildNotification(contentText));
+        try {
+            NotificationManager manager = getSystemService(NotificationManager.class);
+            if (manager != null) {
+                manager.notify(NOTIFICATION_ID, buildNotification(contentText));
+            }
+        } catch (Throwable err) {
+            Log.w(TAG, "Unable to update engine notification: " + err.getMessage());
         }
     }
 }

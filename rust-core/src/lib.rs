@@ -123,8 +123,6 @@ pub fn start_core_engine(paths: EnginePathsInput) -> Result<EngineStartPayload> 
 
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)
-        .max_blocking_threads(8)
-        .thread_stack_size(1024 * 1024)
         .thread_name("vscore-rt")
         .enable_all()
         .build()

@@ -5,6 +5,8 @@ import android.annotation.SuppressLint;
 import android.app.Activity;
 import android.app.DownloadManager;
 import android.content.ActivityNotFoundException;
+import android.content.ClipData;
+import android.content.ClipboardManager;
 import android.content.ComponentName;
 import android.content.Context;
 import android.content.Intent;
@@ -50,6 +52,7 @@ import android.widget.HorizontalScrollView;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.ProgressBar;
+import android.widget.ScrollView;
 import android.widget.TextView;
 import android.widget.Toast;
 import java.util.HashMap;
@@ -127,49 +130,54 @@ public final class MainActivity extends Activity {
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
 
-        stickyState.put("ctrl", false);
-        stickyState.put("alt", false);
-        stickyState.put("shift", false);
+        try {
+            stickyState.put("ctrl", false);
+            stickyState.put("alt", false);
+            stickyState.put("shift", false);
 
-        authManager = new AuthManager(getApplicationContext());
-        filePickerBridge = new FilePickerBridge(
-                this,
-                () -> {
-                    EngineService svc = engineService;
-                    if (svc != null) {
-                        return svc.currentSandboxPaths().attachmentsDir;
+            authManager = new AuthManager(getApplicationContext());
+            filePickerBridge = new FilePickerBridge(
+                    this,
+                    () -> {
+                        EngineService svc = engineService;
+                        if (svc != null) {
+                            return svc.currentSandboxPaths().attachmentsDir;
+                        }
+                        return StorageHelper.resolvePaths(getApplicationContext()).attachmentsDir;
+                    },
+                    new FilePickerBridge.Callback() {
+                        @Override
+                        public void onFilesReady(String pathsJson) {
+                            dispatchJs("window.__CODEDROID_BRIDGE__ && window.__CODEDROID_BRIDGE__.onFilesPicked("
+                                    + JSONObject.quote(pathsJson) + ");");
+                        }
+
+                        @Override
+                        public void onCancelled() {
+                            dispatchJs("window.__CODEDROID_BRIDGE__ && window.__CODEDROID_BRIDGE__.onFilePickerCancelled();");
+                        }
+
+                        @Override
+                        public void onError(String message) {
+                            Toast.makeText(MainActivity.this, message, Toast.LENGTH_LONG).show();
+                        }
                     }
-                    return StorageHelper.resolvePaths(getApplicationContext()).attachmentsDir;
-                },
-                new FilePickerBridge.Callback() {
-                    @Override
-                    public void onFilesReady(String pathsJson) {
-                        dispatchJs("window.__CODEDROID_BRIDGE__ && window.__CODEDROID_BRIDGE__.onFilesPicked("
-                                + JSONObject.quote(pathsJson) + ");");
-                    }
+            );
 
-                    @Override
-                    public void onCancelled() {
-                        dispatchJs("window.__CODEDROID_BRIDGE__ && window.__CODEDROID_BRIDGE__.onFilePickerCancelled();");
-                    }
+            setContentView(buildContentView());
+            configureSystemBars();
+            configureWebView();
+            wireInsets();
 
-                    @Override
-                    public void onError(String message) {
-                        Toast.makeText(MainActivity.this, message, Toast.LENGTH_LONG).show();
-                    }
-                }
-        );
+            pendingAuthUri = authManager.extractAuthCallbackUri(getIntent());
 
-        configureSystemBars();
-        setContentView(buildContentView());
-        configureWebView();
-        wireInsets();
-
-        pendingAuthUri = authManager.extractAuthCallbackUri(getIntent());
-        requestNotificationPermissionIfNeeded();
-
-        EngineService.start(this);
-        bindService(new Intent(this, EngineService.class), serviceConnection, Context.BIND_AUTO_CREATE);
+            EngineService.start(this);
+            bindService(new Intent(this, EngineService.class), serviceConnection, Context.BIND_AUTO_CREATE);
+            requestNotificationPermissionIfNeeded();
+        } catch (Throwable err) {
+            Log.e(TAG, "Fatal startup error", err);
+            showFatalFallbackView(err);
+        }
     }
 
     @Override
@@ -190,19 +198,21 @@ public final class MainActivity extends Activity {
     @Override
     protected void onResume() {
         super.onResume();
-        webView.onResume();
+        if (webView != null) {
+            webView.onResume();
+        }
         refreshStorageKeyVisibility();
         if (activeEndpoint != null && pendingAuthUri == null) {
             bgExecutor.execute(() -> {
                 try {
                     String statusJson = NativeBridge.getAuthStatus();
                     mainHandler.post(() -> {
-                        if (!statusJson.equals(latestAuthStatusJson)) {
+                        if (statusJson != null && !statusJson.equals(latestAuthStatusJson)) {
                             pushAuthStatusToWeb(statusJson);
                         }
                     });
                     authManager.persistEngineCredentialsBlocking();
-                } catch (RuntimeException err) {
+                } catch (Throwable err) {
                     Log.w(TAG, "Auth status sync on resume skipped: " + err.getMessage());
                 }
             });
@@ -211,7 +221,9 @@ public final class MainActivity extends Activity {
 
     @Override
     protected void onPause() {
-        webView.onPause();
+        if (webView != null) {
+            webView.onPause();
+        }
         super.onPause();
     }
 
@@ -285,21 +297,73 @@ public final class MainActivity extends Activity {
 
     @SuppressWarnings("deprecation")
     private void configureSystemBars() {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            getWindow().setDecorFitsSystemWindows(false);
-            WindowInsetsController controller = getWindow().getInsetsController();
-            if (controller != null) {
-                int mask = WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS
-                        | WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS;
-                controller.setSystemBarsAppearance(0, mask);
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                getWindow().setDecorFitsSystemWindows(false);
+                WindowInsetsController controller = getWindow().getInsetsController();
+                if (controller != null) {
+                    int mask = WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS
+                            | WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS;
+                    controller.setSystemBarsAppearance(0, mask);
+                }
+            } else {
+                getWindow().getDecorView().setSystemUiVisibility(
+                        View.SYSTEM_UI_FLAG_LAYOUT_STABLE
+                                | View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION
+                                | View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN
+                );
             }
-        } else {
-            getWindow().getDecorView().setSystemUiVisibility(
-                    View.SYSTEM_UI_FLAG_LAYOUT_STABLE
-                            | View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION
-                            | View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN
-            );
+        } catch (Throwable err) {
+            Log.w(TAG, "System bars setup skipped: " + err.getMessage());
         }
+    }
+
+    private void showFatalFallbackView(Throwable err) {
+        String trace = Log.getStackTraceString(err);
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setBackgroundColor(Color.parseColor("#0D0D10"));
+        box.setPadding(dp(20), dp(48), dp(20), dp(24));
+
+        TextView heading = new TextView(this);
+        heading.setText("Singularity Startup Error");
+        heading.setTextColor(Color.parseColor("#F87171"));
+        heading.setTextSize(TypedValue.COMPLEX_UNIT_SP, 18f);
+        heading.setTypeface(Typeface.DEFAULT_BOLD);
+        box.addView(heading);
+
+        Button copyBtn = new Button(this);
+        copyBtn.setText("Copy Error");
+        copyBtn.setTextColor(Color.WHITE);
+        copyBtn.setBackground(roundedDrawable(Color.parseColor("#5B8CFF"), dp(8)));
+        LinearLayout.LayoutParams btnLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+        );
+        btnLp.topMargin = dp(12);
+        btnLp.bottomMargin = dp(12);
+        copyBtn.setOnClickListener(v -> {
+            ClipboardManager cm = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
+            if (cm != null) {
+                cm.setPrimaryClip(ClipData.newPlainText("Singularity Error", trace));
+                Toast.makeText(this, "Error copied", Toast.LENGTH_SHORT).show();
+            }
+        });
+        box.addView(copyBtn, btnLp);
+
+        ScrollView scroll = new ScrollView(this);
+        TextView detail = new TextView(this);
+        detail.setText(trace);
+        detail.setTextColor(Color.parseColor("#E4E4E7"));
+        detail.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f);
+        detail.setTypeface(Typeface.MONOSPACE);
+        scroll.addView(detail);
+        box.addView(scroll, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                0,
+                1f
+        ));
+        setContentView(box);
     }
 
     private View buildContentView() {

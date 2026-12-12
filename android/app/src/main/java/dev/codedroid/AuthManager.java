@@ -54,7 +54,7 @@ public final class AuthManager {
         String current = "";
         try {
             current = NativeBridge.getAuthStatus();
-        } catch (RuntimeException ignored) {
+        } catch (Throwable ignored) {
         }
         if (current != null && current.contains("\"authenticated\":true")) {
             return current;
