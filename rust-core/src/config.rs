@@ -405,7 +405,7 @@ impl EngineConfig {
 
         let xdgopen_native = self.native_lib_dir.join(XDGOPEN_NATIVE_LIB);
         if xdgopen_native.is_file() {
-            for alias in ["xdg-open", "termux-open-url", "am"] {
+            for alias in ["xdg-open", "termux-open-url", "sensible-browser", "am"] {
                 let _ = sync_symlink(&self.auth_bin_dir.join(alias), &xdgopen_native);
             }
         }

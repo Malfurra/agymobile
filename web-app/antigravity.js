@@ -1453,13 +1453,17 @@
         els.btnLoginText.textContent = 'Menyiapkan layanan login…';
       }
     }, 4000);
+    const controller = typeof AbortController === 'function' ? new AbortController() : null;
+    const fetchTimeoutTimer = controller ? setTimeout(() => controller.abort(), 42000) : null;
     try {
       const hasNative = Boolean(window.AndroidHost && typeof window.AndroidHost.launchAuthUrl === 'function');
-      const resp = await apiFetch('/api/auth/login', {
+      const fetchOpts = {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ redirect_mode: hasNative ? 'deep_link' : 'loopback', flow: flow || 'auto' })
-      });
+      };
+      if (controller) fetchOpts.signal = controller.signal;
+      const resp = await apiFetch('/api/auth/login', fetchOpts);
       const data = await resp.json().catch(() => ({}));
       if (!resp.ok) {
         state.auth.last_error = data.message || 'Gagal memulai login Google.';
@@ -1486,10 +1490,15 @@
         updateAuthUi();
       }
     } catch (err) {
-      state.auth.last_error = 'Tidak dapat menghubungi layanan auth: ' + err.message;
+      if (err && err.name === 'AbortError') {
+        state.auth.last_error = 'Waktu habis saat menyiapkan login Google. Silakan coba lagi.';
+      } else {
+        state.auth.last_error = 'Tidak dapat menghubungi layanan auth: ' + err.message;
+      }
       updateAuthUi();
     } finally {
       clearTimeout(slowHintTimer);
+      if (fetchTimeoutTimer) clearTimeout(fetchTimeoutTimer);
       state.authLoading = false;
       updateAuthUi();
     }

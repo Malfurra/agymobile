@@ -44,11 +44,13 @@ const DEFAULT_TOKEN_TTL_SECS: u64 = 3600;
 const BACKGROUND_REFRESH_INTERVAL_SECS: u64 = 60;
 const HTTP_TIMEOUT_SECS: u64 = 20;
 const REVOKE_TIMEOUT_SECS: u64 = 6;
-const CLI_HANDSHAKE_URL_TIMEOUT_SECS: u64 = 45;
+const CLI_HANDSHAKE_URL_TIMEOUT_SECS: u64 = 20;
+const NATIVE_CLI_LOGIN_URL_TIMEOUT_SECS: u64 = 18;
 const CLI_STATUS_TIMEOUT_SECS: u64 = 30;
-const ACP_INIT_TIMEOUT_SECS: u64 = 45;
+const ACP_INIT_TIMEOUT_SECS: u64 = 20;
 const ACP_LOGOUT_TIMEOUT_SECS: u64 = 15;
 #[cfg(not(test))]
+#[allow(dead_code)]
 const ACP_WARMUP_TIMEOUT_SECS: u64 = 25;
 const NATIVE_AGY_STRIPPED_RUNTIME_VARS: &[&str] = &[
     "PYTHONHOME",
@@ -585,6 +587,7 @@ impl AuthManager {
         self.logout_tx.subscribe()
     }
 
+    #[allow(dead_code)]
     pub fn spawn_native_agy_warmup(self: &Arc<Self>, mut shutdown: watch::Receiver<bool>) {
         #[cfg(not(test))]
         {
@@ -1460,34 +1463,236 @@ impl AuthManager {
     }
 
     async fn start_native_acp_login(self: &Arc<Self>) -> Result<LoginResponse, AuthError> {
-        // Attempt up to 2 times so a first-launch cold-start eMMC hiccup recovers automatically.
-        let mut last_err: Option<AuthError> = None;
-        for attempt in 1..=2 {
-            match self.start_native_acp_login_once().await {
-                Ok(resp) => return Ok(resp),
-                Err(err) => {
-                    let retryable = match &err {
-                        AuthError::CliHandshakeFailed(msg) => {
-                            let lower = msg.to_ascii_lowercase();
-                            lower.contains("failed to initialize")
-                                || lower.contains("timed out")
-                                || lower.contains("exited before")
-                        }
-                        _ => false,
-                    };
-                    if attempt == 1 && retryable {
-                        warn!("Native agy ACP login attempt 1 failed ({err}); retrying once...");
-                        last_err = Some(err);
-                        time::sleep(Duration::from_millis(300)).await;
-                        continue;
+        match self.start_native_cli_login().await {
+            Ok(resp) => return Ok(resp),
+            Err(cli_err) => {
+                warn!("Fast native `agy login` failed ({cli_err}); falling back to ACP login...");
+                match self.start_native_acp_login_once().await {
+                    Ok(resp) => return Ok(resp),
+                    Err(acp_err) => {
+                        return Err(AuthError::CliHandshakeFailed(format!(
+                            "{cli_err} | ACP fallback: {acp_err}"
+                        )));
                     }
-                    return Err(err);
                 }
             }
         }
-        Err(last_err.unwrap_or_else(|| {
-            AuthError::CliHandshakeFailed("native agy ACP server failed to initialize".to_string())
-        }))
+    }
+
+    async fn start_native_cli_login(self: &Arc<Self>) -> Result<LoginResponse, AuthError> {
+        self.terminate_cli_login().await;
+
+        let capture_path = self
+            .config
+            .tmp_dir
+            .join(format!("agy-cli-auth-{}.url", generate_hex_token(8)));
+        let _ = fs::remove_file(&capture_path);
+
+        let mut cmd = self
+            .config
+            .build_agy_command()
+            .map_err(|e| AuthError::CliHandshakeFailed(e.to_string()))?;
+        self.prepare_clean_native_agy_cmd(&mut cmd);
+        let browser_shim = self.config.auth_bin_dir.join("xdg-open");
+        cmd.arg("login")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .env("PATH", self.config.auth_bin_path_env())
+            .env("DISPLAY", ":0")
+            .env("WAYLAND_DISPLAY", "wayland-0")
+            .env("XDG_CURRENT_DESKTOP", "GNOME")
+            .env("BROWSER", &browser_shim)
+            .env("CODEDROID_AUTH_URL_FILE", &capture_path)
+            .env("NO_COLOR", "1")
+            .env_remove("SSH_CONNECTION")
+            .env_remove("SSH_CLIENT")
+            .env_remove("SSH_TTY")
+            .kill_on_drop(true);
+
+        let mut child = cmd.spawn().map_err(|e| {
+            AuthError::CliHandshakeFailed(format!("failed to start native `agy login`: {e}"))
+        })?;
+
+        let stdin = child.stdin.take().ok_or_else(|| {
+            AuthError::CliHandshakeFailed("native `agy login` stdin unavailable".to_string())
+        })?;
+
+        let output_tail: Arc<std::sync::Mutex<Vec<String>>> =
+            Arc::new(std::sync::Mutex::new(Vec::new()));
+        let (tx, mut rx) = tokio::sync::mpsc::channel::<String>(64);
+
+        if let Some(stdout) = child.stdout.take() {
+            let tx_out = tx.clone();
+            let tail = Arc::clone(&output_tail);
+            tokio::spawn(async move {
+                let mut lines = BufReader::new(stdout).lines();
+                while let Ok(Some(line)) = lines.next_line().await {
+                    let trimmed = line.trim();
+                    if !trimmed.is_empty() {
+                        if let Ok(mut buf) = tail.lock() {
+                            if buf.len() >= 40 {
+                                buf.remove(0);
+                            }
+                            buf.push(trimmed.to_string());
+                        }
+                        let _ = tx_out.send(line).await;
+                    }
+                }
+            });
+        }
+        if let Some(stderr) = child.stderr.take() {
+            let tx_err = tx.clone();
+            let tail = Arc::clone(&output_tail);
+            tokio::spawn(async move {
+                let mut lines = BufReader::new(stderr).lines();
+                while let Ok(Some(line)) = lines.next_line().await {
+                    let trimmed = line.trim();
+                    if !trimmed.is_empty() {
+                        if let Ok(mut buf) = tail.lock() {
+                            if buf.len() >= 40 {
+                                buf.remove(0);
+                            }
+                            buf.push(trimmed.to_string());
+                        }
+                        let _ = tx_err.send(line).await;
+                    }
+                }
+            });
+        }
+        drop(tx);
+
+        let deadline =
+            tokio::time::Instant::now() + Duration::from_secs(NATIVE_CLI_LOGIN_URL_TIMEOUT_SECS);
+        let captured_url: String;
+        let mut poll = time::interval(Duration::from_millis(50));
+
+        loop {
+            tokio::select! {
+                _ = time::sleep_until(deadline) => {
+                    let _ = fs::remove_file(&capture_path);
+                    let _ = child.kill().await;
+                    let _ = child.wait().await;
+                    return Err(AuthError::CliHandshakeFailed(format_acp_failure_detail(
+                        &format!("timed out after {NATIVE_CLI_LOGIN_URL_TIMEOUT_SECS}s waiting for Google sign-in URL from native `agy login`"),
+                        None,
+                        &output_tail,
+                    )));
+                }
+                _ = poll.tick() => {
+                    if let Ok(raw) = fs::read_to_string(&capture_path) {
+                        let candidate = raw.trim().to_string();
+                        if candidate.starts_with("https://") {
+                            let _ = fs::remove_file(&capture_path);
+                            captured_url = candidate;
+                            break;
+                        }
+                    }
+                }
+                maybe_line = rx.recv() => {
+                    match maybe_line {
+                        Some(line) => {
+                            if let Some(url) = extract_google_oauth_url(&line) {
+                                let _ = fs::remove_file(&capture_path);
+                                captured_url = url;
+                                break;
+                            }
+                        }
+                        None => {
+                            let _ = fs::remove_file(&capture_path);
+                            let status = wait_child_exit_briefly(&mut child).await;
+                            let joined_lower = output_tail
+                                .lock()
+                                .map(|b| b.join("\n").to_ascii_lowercase())
+                                .unwrap_or_default();
+                            if status.as_ref().is_some_and(|s| s.success())
+                                && (joined_lower.contains("already authenticated")
+                                    || joined_lower.contains("signed in")
+                                    || joined_lower.contains("logged in"))
+                            {
+                                self.finalize_native_login(&serde_json::Value::Null).await;
+                                return Ok(LoginResponse {
+                                    auth_url: String::new(),
+                                    state: None,
+                                    redirect_uri: None,
+                                    expires_in_secs: 0,
+                                    flow: "agy_native_already_authenticated".to_string(),
+                                });
+                            }
+                            return Err(AuthError::CliHandshakeFailed(format_acp_failure_detail(
+                                "native `agy login` exited before returning Google sign-in URL",
+                                status,
+                                &output_tail,
+                            )));
+                        }
+                    }
+                }
+            }
+        }
+
+        if !url_uses_loopback_redirect(&captured_url) {
+            let _ = child.kill().await;
+            let _ = child.wait().await;
+            return Err(AuthError::CliHandshakeFailed(
+                "native `agy login` returned non-loopback redirect URL".to_string(),
+            ));
+        }
+
+        let manager = Arc::clone(self);
+        let tail_bg = Arc::clone(&output_tail);
+        let task = tokio::spawn(async move {
+            let _keep_stdin = stdin;
+            let mut drain = tokio::spawn(async move {
+                while let Some(line) = rx.recv().await {
+                    debug!(target: "agy_cli_login", "{line}");
+                }
+            });
+            let outcome =
+                time::timeout(Duration::from_secs(PKCE_SESSION_TTL_SECS), child.wait()).await;
+
+            match outcome {
+                Ok(Ok(status)) if status.success() => {
+                    let _ = time::timeout(Duration::from_secs(1), &mut drain).await;
+                    manager.finalize_native_login(&serde_json::Value::Null).await;
+                    info!("Native Antigravity Google OAuth login completed via `agy login`");
+                }
+                Ok(Ok(status)) => {
+                    let _ = time::timeout(Duration::from_secs(1), &mut drain).await;
+                    let detail = format_acp_failure_detail(
+                        "Google sign-in did not complete",
+                        Some(status),
+                        &tail_bg,
+                    );
+                    warn!("Native `agy login` exited with failure: {detail}");
+                    let mut guard = manager.state.write().await;
+                    guard.last_error = Some(detail);
+                }
+                Ok(Err(err)) => {
+                    drain.abort();
+                    warn!("Native `agy login` wait error: {err}");
+                }
+                Err(_) => {
+                    drain.abort();
+                    let _ = child.kill().await;
+                    let _ = child.wait().await;
+                    warn!("Native `agy login` timed out after {PKCE_SESSION_TTL_SECS}s");
+                    let mut guard = manager.state.write().await;
+                    guard.last_error =
+                        Some("Google sign-in timed out. Please try again.".to_string());
+                }
+            }
+        });
+
+        *self.native_login_task.lock().await = Some(task);
+        info!("Started native Antigravity Google OAuth session via `agy login`");
+
+        Ok(LoginResponse {
+            auth_url: captured_url,
+            state: None,
+            redirect_uri: None,
+            expires_in_secs: PKCE_SESSION_TTL_SECS,
+            flow: "agy_native_login".to_string(),
+        })
     }
 
     async fn start_native_acp_login_once(self: &Arc<Self>) -> Result<LoginResponse, AuthError> {
@@ -1511,6 +1716,8 @@ impl AuthManager {
             .stderr(Stdio::piped())
             .env("PATH", self.config.auth_bin_path_env())
             .env("DISPLAY", ":0")
+            .env("WAYLAND_DISPLAY", "wayland-0")
+            .env("XDG_CURRENT_DESKTOP", "GNOME")
             .env("BROWSER", &browser_shim)
             .env("CODEDROID_AUTH_URL_FILE", &capture_path)
             .env_remove("SSH_CONNECTION")
@@ -2783,6 +2990,22 @@ fn resolve_acp_oauth_method_id(init_response: &serde_json::Value) -> String {
     "oauth-personal".to_string()
 }
 
+fn url_uses_loopback_redirect(raw_url: &str) -> bool {
+    let Ok(parsed) = Url::parse(raw_url) else {
+        return false;
+    };
+    let Some((_, redirect)) = parsed.query_pairs().find(|(k, _)| k == "redirect_uri") else {
+        return false;
+    };
+    let Ok(redir_url) = Url::parse(redirect.as_ref()) else {
+        return false;
+    };
+    matches!(
+        redir_url.host_str().map(|h| h.to_ascii_lowercase()).as_deref(),
+        Some("localhost") | Some("127.0.0.1") | Some("[::1]")
+    )
+}
+
 fn extract_google_oauth_url(line: &str) -> Option<String> {
     let stripped = strip_ansi(line);
     for token in stripped.split(|c: char| c.is_whitespace() || matches!(c, '"' | '\'' | '<' | '>' | '(' | ')')) {
@@ -2796,7 +3019,10 @@ fn extract_google_oauth_url(line: &str) -> Option<String> {
         let host = parsed.host_str().unwrap_or("").to_ascii_lowercase();
         let path = parsed.path().to_ascii_lowercase();
         if host == "accounts.google.com"
-            && (path.contains("oauth") || path.contains("signin") || path.contains("auth"))
+            && (path.contains("oauth")
+                || path.contains("signin")
+                || path.contains("auth")
+                || path.contains("accountchooser"))
         {
             return Some(parsed.into());
         }
