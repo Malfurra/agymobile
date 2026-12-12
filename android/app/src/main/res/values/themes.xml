@@ -1,11 +1,11 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <style name="Theme.CodeDroid" parent="Theme.Material3.Dark.NoActionBar">
+    <style name="Theme.CodeDroid" parent="android:Theme.Material.NoActionBar">
         <item name="android:windowBackground">@color/cd_bg</item>
         <item name="android:colorBackground">@color/cd_bg</item>
         <item name="android:statusBarColor">@color/cd_bg</item>
         <item name="android:navigationBarColor">@color/cd_surface</item>
-        <item name="colorPrimary">@color/cd_accent</item>
-        <item name="colorSurface">@color/cd_surface</item>
+        <item name="android:colorPrimary">@color/cd_accent</item>
+        <item name="android:windowDrawsSystemBarBackgrounds">true</item>
     </style>
 </resources>

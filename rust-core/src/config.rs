@@ -28,7 +28,7 @@ pub const DEFAULT_BIND_HOST: &str = "127.0.0.1";
 pub const SESSION_COOKIE_NAME: &str = "codedroid_token";
 pub const DEFAULT_DEEP_LINK_REDIRECT: &str = "codedroid://auth/callback";
 pub const DEFAULT_OAUTH_SCOPES: &str = "openid email profile offline_access";
-pub const NODE_MAX_OLD_SPACE_MB: &str = "512";
+pub const NODE_MAX_OLD_SPACE_MB: &str = "256";
 
 /// Environment variables carrying raw pay-as-you-go API keys that are stripped
 /// whenever `agy` runs so inference consumes only the subscription OAuth session.

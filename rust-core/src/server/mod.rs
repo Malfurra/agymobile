@@ -41,7 +41,7 @@ const DEFAULT_DEV_PORTS: &[u16] = &[
 ];
 
 const GITHUB_LATEST_RELEASE_URL: &str =
-    "https://api.github.com/repos/Malfurra/agymobile/releases/latest";
+    "https://api.github.com/repos/Isronursalaam/agymobile/releases/latest";
 
 static UPDATE_HTTP_CLIENT: Lazy<reqwest::Client> = Lazy::new(|| {
     reqwest::Client::builder()
@@ -893,7 +893,7 @@ async fn handle_check_update(Query(query): Query<UpdateCheckQuery>) -> Json<Valu
     let release_url = release
         .get("html_url")
         .and_then(|v| v.as_str())
-        .unwrap_or("https://github.com/Malfurra/agymobile/releases/latest")
+        .unwrap_or("https://github.com/Isronursalaam/agymobile/releases/latest")
         .to_string();
     let published_at = release
         .get("published_at")
