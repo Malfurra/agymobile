@@ -9,7 +9,7 @@
  *   - android/app/src/main/assets/runtimes/ (python-stdlib.zip, py-dynload.json, go-stdlib.zip, npm.zip)
  *
  * Usage:
- *   node scripts/fetch-native-deps.mjs [--abi arm64-v8a|x86_64|all]
+ *   node scripts/fetch-native-deps.mjs [--abi arm64-v8a|x86_64|all] [--profile lite|full]
  */
 import cp from 'node:child_process';
 import crypto from 'node:crypto';
@@ -22,18 +22,12 @@ import { mapVersionedSoname, patchElfFile, readElfNeeded } from './patch-elf-son
 const TERMUX_BASE = 'https://packages-cf.termux.dev/apt/termux-main/';
 const RUNTIMES_ASSET_DIR = 'android/app/src/main/assets/runtimes';
 
-const TERMUX_PACKAGES = [
-  'nodejs-lts',
+const LITE_TERMUX_PACKAGES = [
   'bash',
   'git',
   'ripgrep',
-  'python',
-  'golang',
   'libc++',
   'openssl',
-  'c-ares',
-  'libicu',
-  'libsqlite',
   'zlib',
   'libandroid-support',
   'libandroid-posix-semaphore',
@@ -48,10 +42,20 @@ const TERMUX_PACKAGES = [
   'libngtcp2',
   'libssh2',
   'libexpat',
+  'zstd',
+];
+
+const FULL_TERMUX_PACKAGES = [
+  ...LITE_TERMUX_PACKAGES,
+  'nodejs-lts',
+  'python',
+  'golang',
+  'c-ares',
+  'libicu',
+  'libsqlite',
   'libffi',
   'libbz2',
   'liblzma',
-  'zstd',
   'libcrypt',
   'gdbm',
 ];
@@ -92,16 +96,26 @@ const ABI_SPECS = {
 
 function parseArgs(argv) {
   let abi = 'all';
+  let profile = 'lite';
   for (let i = 0; i < argv.length; i++) {
     if (argv[i] === '--abi' && argv[i + 1]) {
       abi = argv[++i];
+    } else if (argv[i] === '--profile' && argv[i + 1]) {
+      profile = argv[++i];
     }
   }
-  if (abi === 'all') return ['arm64-v8a', 'x86_64'];
-  if (!ABI_SPECS[abi]) {
+  if (profile !== 'lite' && profile !== 'full') {
+    throw new Error(`Unsupported --profile "${profile}". Expected lite or full.`);
+  }
+  let abis;
+  if (abi === 'all') {
+    abis = ['arm64-v8a', 'x86_64'];
+  } else if (ABI_SPECS[abi]) {
+    abis = [abi];
+  } else {
     throw new Error(`Unsupported --abi "${abi}". Expected arm64-v8a, x86_64, or all.`);
   }
-  return [abi];
+  return { abis, profile };
 }
 
 function run(cmd, args, opts = {}) {
@@ -406,8 +420,9 @@ function packageNpmCli(tmpRoot) {
   );
 }
 
-function fetchTermuxBinaries(abi, spec, tmpRoot, pyDynloadManifest) {
-  console.log(`\n[${abi}] Fetching Termux ${spec.termuxArch} Packages index...`);
+function fetchTermuxBinaries(abi, spec, tmpRoot, pyDynloadManifest, profile) {
+  const packages = profile === 'full' ? FULL_TERMUX_PACKAGES : LITE_TERMUX_PACKAGES;
+  console.log(`\n[${abi}] Fetching Termux ${spec.termuxArch} Packages index (profile=${profile})...`);
   const stage = path.join(tmpRoot, `termux-${abi}`);
   const debsDir = path.join(stage, 'debs');
   const rootDir = path.join(stage, 'root');
@@ -432,7 +447,7 @@ function fetchTermuxBinaries(abi, spec, tmpRoot, pyDynloadManifest) {
     });
   }
 
-  for (const name of TERMUX_PACKAGES) {
+  for (const name of packages) {
     const pkg = pkgs.get(name);
     if (!pkg || !pkg.file) {
       throw new Error(`Package "${name}" not found in Termux ${spec.termuxArch} index`);
@@ -451,68 +466,74 @@ function fetchTermuxBinaries(abi, spec, tmpRoot, pyDynloadManifest) {
   const libexecDir = path.join(usr, 'libexec');
   fs.mkdirSync(spec.jniDir, { recursive: true });
 
-  const pyDirName = fs
-    .readdirSync(libDir)
-    .find((n) => /^python3\.\d+$/.test(n) && fs.statSync(path.join(libDir, n)).isDirectory());
-  if (!pyDirName) {
-    throw new Error(`[${abi}] Could not locate python3.X directory inside ${libDir}`);
-  }
-  const pyVerDigits = pyDirName.replace('python', '').replace('.', '');
-  pyDynloadManifest.zip_name = `python${pyVerDigits}.zip`;
-
-  const pyLibDir = path.join(libDir, pyDirName);
-  const pyDynloadDir = path.join(pyLibDir, 'lib-dynload');
-  packagePythonStdlib(pyLibDir, pyDirName, tmpRoot);
-
-  const goRootDir = path.join(libDir, 'go');
-  const goToolParent = path.join(goRootDir, 'pkg/tool');
-  let goToolDir = path.join(goToolParent, spec.goToolArch);
-  if (!fs.existsSync(goToolDir) && fs.existsSync(goToolParent)) {
-    const first = fs.readdirSync(goToolParent).find((n) => n.startsWith('android_'));
-    if (first) goToolDir = path.join(goToolParent, first);
-  }
-  packageGoStdlib(goRootDir, tmpRoot);
-
   const rootBinaries = [
-    { src: path.join(binDir, 'node'), dst: 'libnode.so' },
     { src: path.join(binDir, 'bash'), dst: 'libbash.so' },
     { src: path.join(binDir, 'git'), dst: 'libgit.so' },
     { src: path.join(libexecDir, 'git-core/git-remote-http'), dst: 'libgitremotehttp.so' },
     { src: path.join(binDir, 'rg'), dst: 'librg.so' },
-    { src: path.join(binDir, pyDirName), dst: 'libpython3.so' },
-    { src: path.join(goRootDir, 'bin/go'), dst: 'libgo.so' },
-    { src: path.join(goRootDir, 'bin/gofmt'), dst: 'libgofmt.so' },
-    { src: path.join(goToolDir, 'compile'), dst: 'libgo_compile.so' },
-    { src: path.join(goToolDir, 'link'), dst: 'libgo_link.so' },
-    { src: path.join(goToolDir, 'asm'), dst: 'libgo_asm.so' },
-    { src: path.join(goToolDir, 'vet'), dst: 'libgo_vet.so' },
   ];
 
-  // Add Python C-extension modules (lib-dynload/*.so) as libpydyn_<stem>.so
-  const abiDynMap = {};
-  const usedDynNames = new Set();
-  if (fs.existsSync(pyDynloadDir)) {
-    const dynFiles = fs
-      .readdirSync(pyDynloadDir)
-      .filter((n) => n.endsWith('.so'))
-      .sort();
-    for (const origName of dynFiles) {
-      const stem = origName
-        .replace(/\.cpython-[^.]+\.so$/, '')
-        .replace(/\.abi\d+\.so$/, '')
-        .replace(/\.so$/, '')
-        .replace(/[^A-Za-z0-9_]/g, '_');
-      let dst = `libpydyn_${stem}.so`;
-      let suffix = 2;
-      while (usedDynNames.has(dst)) {
-        dst = `libpydyn_${stem}_${suffix++}.so`;
-      }
-      usedDynNames.add(dst);
-      abiDynMap[dst] = origName;
-      rootBinaries.push({ src: path.join(pyDynloadDir, origName), dst });
+  if (profile === 'full') {
+    const pyDirName = fs
+      .readdirSync(libDir)
+      .find((n) => /^python3\.\d+$/.test(n) && fs.statSync(path.join(libDir, n)).isDirectory());
+    if (!pyDirName) {
+      throw new Error(`[${abi}] Could not locate python3.X directory inside ${libDir}`);
     }
+    const pyVerDigits = pyDirName.replace('python', '').replace('.', '');
+    pyDynloadManifest.zip_name = `python${pyVerDigits}.zip`;
+
+    const pyLibDir = path.join(libDir, pyDirName);
+    const pyDynloadDir = path.join(pyLibDir, 'lib-dynload');
+    packagePythonStdlib(pyLibDir, pyDirName, tmpRoot);
+
+    const goRootDir = path.join(libDir, 'go');
+    const goToolParent = path.join(goRootDir, 'pkg/tool');
+    let goToolDir = path.join(goToolParent, spec.goToolArch);
+    if (!fs.existsSync(goToolDir) && fs.existsSync(goToolParent)) {
+      const first = fs.readdirSync(goToolParent).find((n) => n.startsWith('android_'));
+      if (first) goToolDir = path.join(goToolParent, first);
+    }
+    packageGoStdlib(goRootDir, tmpRoot);
+
+    rootBinaries.push(
+      { src: path.join(binDir, 'node'), dst: 'libnode.so' },
+      { src: path.join(binDir, pyDirName), dst: 'libpython3.so' },
+      { src: path.join(goRootDir, 'bin/go'), dst: 'libgo.so' },
+      { src: path.join(goRootDir, 'bin/gofmt'), dst: 'libgofmt.so' },
+      { src: path.join(goToolDir, 'compile'), dst: 'libgo_compile.so' },
+      { src: path.join(goToolDir, 'link'), dst: 'libgo_link.so' },
+      { src: path.join(goToolDir, 'asm'), dst: 'libgo_asm.so' },
+      { src: path.join(goToolDir, 'vet'), dst: 'libgo_vet.so' }
+    );
+
+    // Add Python C-extension modules (lib-dynload/*.so) as libpydyn_<stem>.so
+    const abiDynMap = {};
+    const usedDynNames = new Set();
+    if (fs.existsSync(pyDynloadDir)) {
+      const dynFiles = fs
+        .readdirSync(pyDynloadDir)
+        .filter((n) => n.endsWith('.so'))
+        .sort();
+      for (const origName of dynFiles) {
+        const stem = origName
+          .replace(/\.cpython-[^.]+\.so$/, '')
+          .replace(/\.abi\d+\.so$/, '')
+          .replace(/\.so$/, '')
+          .replace(/[^A-Za-z0-9_]/g, '_');
+        let dst = `libpydyn_${stem}.so`;
+        let suffix = 2;
+        while (usedDynNames.has(dst)) {
+          dst = `libpydyn_${stem}_${suffix++}.so`;
+        }
+        usedDynNames.add(dst);
+        abiDynMap[dst] = origName;
+        rootBinaries.push({ src: path.join(pyDynloadDir, origName), dst });
+      }
+    }
+    pyDynloadManifest.abis[abi] = abiDynMap;
+    console.log(`[${abi}] Installed ${Object.keys(abiDynMap).length} Python C extensions (libpydyn_*.so)`);
   }
-  pyDynloadManifest.abis[abi] = abiDynMap;
 
   const installed = new Map();
   const scanQueue = [];
@@ -531,7 +552,6 @@ function fetchTermuxBinaries(abi, spec, tmpRoot, pyDynloadManifest) {
       console.log(`[${abi}] Installed ${dst} (patched ${n} .dynstr entries)`);
     }
   }
-  console.log(`[${abi}] Installed ${Object.keys(abiDynMap).length} Python C extensions (libpydyn_*.so)`);
 
   // Transitive BFS resolution of every DT_NEEDED shared library
   const libIndex = buildLibraryIndex(libDir);
@@ -573,43 +593,38 @@ function fetchTermuxBinaries(abi, spec, tmpRoot, pyDynloadManifest) {
   );
 }
 
-const abis = parseArgs(process.argv.slice(2));
+const { abis, profile } = parseArgs(process.argv.slice(2));
 const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'codedroid-native-'));
 try {
   fs.mkdirSync(RUNTIMES_ASSET_DIR, { recursive: true });
   // Clean previous runtimes archives so each build produces fresh stdlib zips
-  for (const fname of ['python-stdlib.zip', 'go-stdlib.zip', 'npm.zip']) {
+  for (const fname of ['python-stdlib.zip', 'go-stdlib.zip', 'npm.zip', 'py-dynload.json']) {
     const p = path.join(RUNTIMES_ASSET_DIR, fname);
     if (fs.existsSync(p)) fs.unlinkSync(p);
   }
 
   const pyDynloadManifestPath = path.join(RUNTIMES_ASSET_DIR, 'py-dynload.json');
   const pyDynloadManifest = { zip_name: 'python314.zip', abis: {} };
-  if (fs.existsSync(pyDynloadManifestPath)) {
-    try {
-      const prev = JSON.parse(fs.readFileSync(pyDynloadManifestPath, 'utf8'));
-      if (prev && typeof prev.abis === 'object') {
-        Object.assign(pyDynloadManifest.abis, prev.abis);
-      }
-    } catch (_) {}
-  }
 
   for (const abi of abis) {
     const spec = ABI_SPECS[abi];
-    fetchTermuxBinaries(abi, spec, tmpRoot, pyDynloadManifest);
+    fetchTermuxBinaries(abi, spec, tmpRoot, pyDynloadManifest, profile);
     fetchAgyBinary(abi, spec, tmpRoot);
   }
 
-  fs.writeFileSync(
-    pyDynloadManifestPath,
-    JSON.stringify(pyDynloadManifest, null, 2) + '\n',
-    'utf8'
-  );
-  console.log(`[shared] Wrote ${pyDynloadManifestPath}`);
+  if (profile === 'full') {
+    fs.writeFileSync(
+      pyDynloadManifestPath,
+      JSON.stringify(pyDynloadManifest, null, 2) + '\n',
+      'utf8'
+    );
+    console.log(`[shared] Wrote ${pyDynloadManifestPath}`);
+    packageNpmCli(tmpRoot);
+  } else {
+    console.log('[lite] Skipped heavy Python, Go, Node.js, and npm archives.');
+  }
 
-  packageNpmCli(tmpRoot);
-
-  console.log('\nAll native dependencies & developer runtimes fetched, patched, and verified!');
+  console.log(`\nAll native dependencies (profile=${profile}) fetched, patched, and verified!`);
 } finally {
   fs.rmSync(tmpRoot, { recursive: true, force: true });
 }

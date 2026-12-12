@@ -1,6 +1,7 @@
+import java.io.File
+
 plugins {
     id("com.android.application")
-    id("org.jetbrains.kotlin.android")
 }
 
 android {
@@ -8,11 +9,33 @@ android {
     compileSdk = 34
 
     defaultConfig {
-        applicationId = "dev.codedroid"
+        applicationId = "dev.singularity.app"
         minSdk = 26
         targetSdk = 34
         versionCode = (project.findProperty("appVersionCode") as? String)?.toIntOrNull() ?: 1
         versionName = (project.findProperty("appVersionName") as? String)?.takeIf { it.isNotBlank() } ?: "1.0.0"
+    }
+
+    val releaseKeystorePath = (project.findProperty("androidKeystorePath") as? String)
+        ?: System.getenv("ANDROID_KEYSTORE_PATH")
+    val releaseKeystoreFile = releaseKeystorePath?.takeIf { it.isNotBlank() }?.let { File(it) }
+        ?.takeIf { it.isFile }
+
+    signingConfigs {
+        create("release") {
+            if (releaseKeystoreFile != null) {
+                storeFile = releaseKeystoreFile
+                storePassword = (project.findProperty("androidKeystorePass") as? String)
+                    ?: System.getenv("ANDROID_KEYSTORE_PASS")
+                    ?: System.getenv("KEYSTORE_PASS")
+                keyAlias = (project.findProperty("androidKeyAlias") as? String)
+                    ?: System.getenv("ANDROID_KEY_ALIAS")
+                    ?: System.getenv("KEY_ALIAS")
+                keyPassword = (project.findProperty("androidKeyPass") as? String)
+                    ?: System.getenv("ANDROID_KEY_PASS")
+                    ?: System.getenv("KEY_PASS")
+            }
+        }
     }
 
     flavorDimensions += "abi"
@@ -35,6 +58,11 @@ android {
         release {
             isMinifyEnabled = true
             isShrinkResources = true
+            signingConfig = if (releaseKeystoreFile != null) {
+                signingConfigs.getByName("release")
+            } else {
+                signingConfigs.getByName("debug")
+            }
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"
@@ -50,10 +78,6 @@ android {
         targetCompatibility = JavaVersion.VERSION_17
     }
 
-    kotlinOptions {
-        jvmTarget = "17"
-    }
-
     packaging {
         jniLibs {
             useLegacyPackaging = true
@@ -67,13 +91,5 @@ android {
 }
 
 dependencies {
-    implementation("androidx.core:core-ktx:1.13.1")
-    implementation("androidx.appcompat:appcompat:1.7.0")
-    implementation("androidx.activity:activity-ktx:1.9.2")
-    implementation("androidx.lifecycle:lifecycle-runtime-ktx:2.8.6")
-    implementation("androidx.webkit:webkit:1.11.0")
-    implementation("androidx.browser:browser:1.8.0")
-    implementation("androidx.security:security-crypto:1.1.0-alpha06")
-    implementation("com.google.android.material:material:1.12.0")
-    implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.8.1")
+    // Zero external libraries: 100% Android Platform SDK (API 26+) + pure Java
 }

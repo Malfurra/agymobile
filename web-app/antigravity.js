@@ -126,6 +126,8 @@
     syncedTierOnce: false,
     authLoading: false,
     loginPending: false,
+    pendingAuthUrl: null,
+    pendingAuthExpiresAt: 0,
     authPollTimer: null,
     authPollDeadline: 0,
     models: FALLBACK_MODELS.slice(),
@@ -286,10 +288,15 @@
 
   function openExternalUrl(rawUrl) {
     const safe = safeHttpUrl(rawUrl);
-    if (!safe) return;
+    if (!safe) return false;
     const b = bridge();
-    if (b && typeof b.launchAuthUrl === 'function' && b.launchAuthUrl(safe)) return;
-    window.open(safe, '_blank', 'noopener,noreferrer');
+    if (b && typeof b.launchAuthUrl === 'function' && b.launchAuthUrl(safe)) return true;
+    try {
+      const opened = window.open(safe, '_blank', 'noopener,noreferrer');
+      return Boolean(opened);
+    } catch (_) {
+      return false;
+    }
   }
 
   function basename(p) {
@@ -770,6 +777,7 @@
     els.btnLogin = id('agy-btn-login');
     els.btnLoginText = id('agy-btn-login-text');
     els.btnCheckAuth = id('agy-btn-check-auth');
+    els.btnCopyAuth = id('agy-btn-copy-auth');
 
     els.canvas = id('agy-canvas');
     els.stream = id('agy-stream');
@@ -1231,6 +1239,9 @@
       ? 'Opening Google Sign-In…'
       : (state.loginPending ? 'Reopen Google Sign-In' : 'Continue with Google');
     els.btnCheckAuth.classList.toggle('is-hidden', !state.loginPending);
+    if (els.btnCopyAuth) {
+      els.btnCopyAuth.classList.toggle('is-hidden', !(state.loginPending && state.pendingAuthUrl));
+    }
 
     updateSidebarMiniQuota();
     updateSendButton();
@@ -1313,6 +1324,8 @@
     if (status.authenticated) {
       stopAuthPolling();
       state.loginPending = false;
+      state.pendingAuthUrl = null;
+      state.pendingAuthExpiresAt = 0;
       if (wasPending) {
         const b = bridge();
         if (b && typeof b.onAuthCompleted === 'function') b.onAuthCompleted();
@@ -1419,6 +1432,19 @@
   }
 
   async function startLogin(flow) {
+    if (
+      state.loginPending &&
+      state.pendingAuthUrl &&
+      Date.now() < state.pendingAuthExpiresAt &&
+      (!flow || flow === 'auto')
+    ) {
+      if (!openExternalUrl(state.pendingAuthUrl)) {
+        state.auth.last_error = 'Tidak dapat membuka browser untuk login Google. Gunakan tombol Salin Link Login lalu buka di Chrome.';
+        updateAuthUi();
+      }
+      return;
+    }
+
     state.authLoading = true;
     state.auth.last_error = null;
     updateAuthUi();
@@ -1427,13 +1453,17 @@
         els.btnLoginText.textContent = 'Menyiapkan layanan login…';
       }
     }, 4000);
+    const controller = typeof AbortController === 'function' ? new AbortController() : null;
+    const fetchTimeoutTimer = controller ? setTimeout(() => controller.abort(), 42000) : null;
     try {
       const hasNative = Boolean(window.AndroidHost && typeof window.AndroidHost.launchAuthUrl === 'function');
-      const resp = await apiFetch('/api/auth/login', {
+      const fetchOpts = {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ redirect_mode: hasNative ? 'deep_link' : 'loopback', flow: flow || 'auto' })
-      });
+      };
+      if (controller) fetchOpts.signal = controller.signal;
+      const resp = await apiFetch('/api/auth/login', fetchOpts);
       const data = await resp.json().catch(() => ({}));
       if (!resp.ok) {
         state.auth.last_error = data.message || 'Gagal memulai login Google.';
@@ -1443,20 +1473,32 @@
       state.auth.last_error = null;
       if (!data.auth_url || data.flow === 'agy_native_already_authenticated') {
         state.loginPending = false;
+        state.pendingAuthUrl = null;
+        state.pendingAuthExpiresAt = 0;
         await refreshAuthStatus(true);
         await loadModels(true);
         await prefetchUsageQuietly();
         return;
       }
       state.loginPending = true;
+      state.pendingAuthUrl = data.auth_url;
+      state.pendingAuthExpiresAt = Date.now() + (Number(data.expires_in_secs || 300) * 1000);
       startAuthPolling(data.expires_in_secs);
       updateAuthUi();
-      openExternalUrl(data.auth_url);
+      if (!openExternalUrl(data.auth_url)) {
+        state.auth.last_error = 'Tidak dapat membuka browser untuk login Google. Gunakan tombol Salin Link Login lalu buka di Chrome.';
+        updateAuthUi();
+      }
     } catch (err) {
-      state.auth.last_error = 'Tidak dapat menghubungi layanan auth: ' + err.message;
+      if (err && err.name === 'AbortError') {
+        state.auth.last_error = 'Waktu habis saat menyiapkan login Google. Silakan coba lagi.';
+      } else {
+        state.auth.last_error = 'Tidak dapat menghubungi layanan auth: ' + err.message;
+      }
       updateAuthUi();
     } finally {
       clearTimeout(slowHintTimer);
+      if (fetchTimeoutTimer) clearTimeout(fetchTimeoutTimer);
       state.authLoading = false;
       updateAuthUi();
     }
@@ -1467,6 +1509,8 @@
     closeActiveStream();
     stopAuthPolling();
     state.loginPending = false;
+    state.pendingAuthUrl = null;
+    state.pendingAuthExpiresAt = 0;
     state.syncedTierOnce = false;
     state.usageData = null;
     persistLocalAuthCache(null);
@@ -3635,6 +3679,18 @@
     els.toastClose.addEventListener('click', hideToast);
     els.btnLogin.addEventListener('click', () => startLogin('auto'));
     els.btnCheckAuth.addEventListener('click', () => refreshAuthStatus(true));
+    if (els.btnCopyAuth) {
+      els.btnCopyAuth.addEventListener('click', () => {
+        if (!state.pendingAuthUrl) return;
+        if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+          navigator.clipboard.writeText(state.pendingAuthUrl)
+            .then(() => showToast('Link login disalin. Tempel dan buka di Chrome.', false))
+            .catch(() => showToast('Gagal menyalin link login.', true));
+        } else {
+          showToast('Clipboard tidak tersedia di perangkat ini.', true);
+        }
+      });
+    }
     els.ctxWs.addEventListener('click', () => openFolderBrowserModal(getWorkspace() || '/', 'attach'));
 
     els.btnAttach.addEventListener('click', () => state.activePopover === 'attach' ? closePopover() : renderAttachPopover());
@@ -3962,7 +4018,16 @@
     window.addEventListener('codedroid:auth-cancelled', () => {
       stopAuthPolling();
       state.loginPending = false;
+      state.pendingAuthUrl = null;
+      state.pendingAuthExpiresAt = 0;
       state.authLoading = false;
+      updateAuthUi();
+    });
+
+    window.addEventListener('codedroid:auth-launch-error', (e) => {
+      const msg = (e.detail && e.detail.message) || 'Gagal membuka browser untuk login Google.';
+      state.authLoading = false;
+      state.auth.last_error = msg + ' Gunakan tombol Salin Link Login untuk membuka di browser secara manual.';
       updateAuthUi();
     });
 

@@ -6,15 +6,25 @@ use std::{
 };
 
 fn extract_http_url() -> Option<String> {
-    let mut found: Option<String> = None;
     for arg in env::args().skip(1) {
-        let trimmed = arg.trim();
+        let trimmed = arg.trim().trim_matches(|c| c == '"' || c == '\'');
         if trimmed.starts_with("https://") || trimmed.starts_with("http://") {
-            found = Some(trimmed.to_string());
-            break;
+            return Some(trimmed.to_string());
+        }
+        if let Some((_, rhs)) = trimmed.split_once('=') {
+            let rhs = rhs.trim().trim_matches(|c| c == '"' || c == '\'');
+            if rhs.starts_with("https://") || rhs.starts_with("http://") {
+                return Some(rhs.to_string());
+            }
+        }
+        if let Some(rest) = trimmed.strip_prefix("-d") {
+            let rest = rest.trim().trim_matches(|c| c == '"' || c == '\'');
+            if rest.starts_with("https://") || rest.starts_with("http://") {
+                return Some(rest.to_string());
+            }
         }
     }
-    found
+    None
 }
 
 fn write_atomic_private(path: &PathBuf, content: &[u8]) -> std::io::Result<()> {

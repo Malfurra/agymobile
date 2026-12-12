@@ -28,7 +28,7 @@ pub const DEFAULT_BIND_HOST: &str = "127.0.0.1";
 pub const SESSION_COOKIE_NAME: &str = "codedroid_token";
 pub const DEFAULT_DEEP_LINK_REDIRECT: &str = "codedroid://auth/callback";
 pub const DEFAULT_OAUTH_SCOPES: &str = "openid email profile offline_access";
-pub const NODE_MAX_OLD_SPACE_MB: &str = "512";
+pub const NODE_MAX_OLD_SPACE_MB: &str = "256";
 
 /// Environment variables carrying raw pay-as-you-go API keys that are stripped
 /// whenever `agy` runs so inference consumes only the subscription OAuth session.
@@ -405,7 +405,7 @@ impl EngineConfig {
 
         let xdgopen_native = self.native_lib_dir.join(XDGOPEN_NATIVE_LIB);
         if xdgopen_native.is_file() {
-            for alias in ["xdg-open", "termux-open-url", "am"] {
+            for alias in ["xdg-open", "termux-open-url", "sensible-browser", "am"] {
                 let _ = sync_symlink(&self.auth_bin_dir.join(alias), &xdgopen_native);
             }
         }
@@ -938,6 +938,8 @@ impl EngineConfig {
             for p in [
                 "/data/data/dev.codedroid/shared_prefs",
                 "/data/user/0/dev.codedroid/shared_prefs",
+                "/data/data/dev.singularity.app/shared_prefs",
+                "/data/user/0/dev.singularity.app/shared_prefs",
             ] {
                 dirs.push(canonical_or_clone(Path::new(p)));
             }

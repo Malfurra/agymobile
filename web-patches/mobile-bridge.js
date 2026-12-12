@@ -322,6 +322,11 @@
     onAuthCancelled() {
       window.dispatchEvent(new CustomEvent('codedroid:auth-cancelled'));
     },
+    onAuthLaunchError(message) {
+      window.dispatchEvent(new CustomEvent('codedroid:auth-launch-error', {
+        detail: { message: String(message || 'Gagal membuka browser untuk login Google.') }
+      }));
+    },
     onAuthCompleted() {
       if (window.AndroidHost && typeof window.AndroidHost.onAuthCompleted === 'function') {
         window.AndroidHost.onAuthCompleted();

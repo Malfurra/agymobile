@@ -12,6 +12,14 @@ on:
         description: "Release tag name (e.g. v1.0.0). Leave blank to auto-generate."
         required: false
         default: ""
+      build_profile:
+        description: "Dependency profile: lite (ringan & cepat) or full (Node/Python/Go/Yaegi)."
+        required: false
+        default: "lite"
+        type: choice
+        options:
+          - lite
+          - full
 
 permissions:
   contents: write
@@ -41,7 +49,8 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends brotli dpkg curl ca-certificates zip
 
-      - name: Set up Go 1.23 (for pure-Go Yaegi Android runtime)
+      - name: Set up Go 1.23 (for pure-Go Yaegi Android runtime, full profile only)
+        if: ${{ (github.event.inputs.build_profile || 'lite') == 'full' }}
         uses: actions/setup-go@v5
         with:
           go-version: "1.23"
@@ -119,10 +128,11 @@ jobs:
           # Free Rust target dir before Gradle packages large native APKs
           rm -rf target
 
-      - name: Fetch native Android dependencies (Git+HTTPS, Bash, Node+npm, Python 3, Go, Ripgrep, Agy CLI)
-        run: node scripts/fetch-native-deps.mjs --abi all
+      - name: Fetch native Android dependencies
+        run: node scripts/fetch-native-deps.mjs --abi all --profile "${{ github.event.inputs.build_profile || 'lite' }}"
 
       - name: Cross-compile Yaegi pure-Go interpreter (libyaegi.so) for ARM64 & x86_64
+        if: ${{ (github.event.inputs.build_profile || 'lite') == 'full' }}
         run: |
           set -euo pipefail
           YAEGI_DIR="/tmp/yaegi-src"
@@ -200,15 +210,19 @@ jobs:
           RAW="android/app/build/outputs/apk/arm64/release/app-arm64-release-unsigned.apk"
           [[ -f "$RAW" ]] || RAW="android/app/build/outputs/apk/arm64/release/app-arm64-release.apk"
 
-          "${BT}/zipalign" -f -p 4 "$RAW" dist/Singularity-arm64-aligned.apk
+          "${BT}/zipalign" -f -v 4 "$RAW" dist/Singularity-arm64-aligned.apk
           "${BT}/apksigner" sign \
             --ks release-keys/release.keystore \
             --ks-key-alias "${KEY_ALIAS}" \
             --ks-pass "pass:${KEYSTORE_PASS}" \
             --key-pass "pass:${KEY_PASS}" \
+            --v1-signing-enabled true \
+            --v2-signing-enabled true \
+            --v3-signing-enabled true \
+            --min-sdk-version 26 \
             --out dist/Singularity-arm64.apk \
             dist/Singularity-arm64-aligned.apk
-          "${BT}/apksigner" verify dist/Singularity-arm64.apk
+          "${BT}/apksigner" verify --verbose dist/Singularity-arm64.apk
           rm -rf dist/Singularity-arm64-aligned.apk dist/*.idsig android/app/build/intermediates android/app/build/outputs
 
       - name: Build & sign x86_64 Release APK (BlueStacks / Emulators)
@@ -222,15 +236,19 @@ jobs:
           RAW="android/app/build/outputs/apk/bluestacks/release/app-bluestacks-release-unsigned.apk"
           [[ -f "$RAW" ]] || RAW="android/app/build/outputs/apk/bluestacks/release/app-bluestacks-release.apk"
 
-          "${BT}/zipalign" -f -p 4 "$RAW" dist/Singularity-x86_64-aligned.apk
+          "${BT}/zipalign" -f -v 4 "$RAW" dist/Singularity-x86_64-aligned.apk
           "${BT}/apksigner" sign \
             --ks release-keys/release.keystore \
             --ks-key-alias "${KEY_ALIAS}" \
             --ks-pass "pass:${KEYSTORE_PASS}" \
             --key-pass "pass:${KEY_PASS}" \
+            --v1-signing-enabled true \
+            --v2-signing-enabled true \
+            --v3-signing-enabled true \
+            --min-sdk-version 26 \
             --out dist/Singularity-x86_64-bluestacks.apk \
             dist/Singularity-x86_64-aligned.apk
-          "${BT}/apksigner" verify dist/Singularity-x86_64-bluestacks.apk
+          "${BT}/apksigner" verify --verbose dist/Singularity-x86_64-bluestacks.apk
           rm -rf dist/Singularity-x86_64-aligned.apk dist/*.idsig android/app/build/intermediates android/app/build/outputs
 
       - name: Generate SHA-256 checksums
@@ -272,16 +290,17 @@ jobs:
           generate_release_notes: false
           make_latest: true
           body: |
-            ## Singularity ${{ steps.meta.outputs.tag }}
+            ## Singularity ${{ steps.meta.outputs.tag }} (${{ github.event.inputs.build_profile || 'lite' }})
 
             ### Unduh & Pasang
             - **`Singularity-arm64.apk`** — untuk HP Android (Android 8.0+ / API 26+).
             - **`Singularity-x86_64-bluestacks.apk`** — untuk emulator x86_64 (BlueStacks 5 / AVD).
+            - Menggunakan `applicationId: dev.singularity.app` agar tidak bentrok signature dengan versi lama (`dev.codedroid`).
 
             ### Ringkasan
-            - Ruang kerja AI mobile **Singularity** dengan logo **S** warna-warni bergaya gradien spektrum dan tipografi unik.
-            - Tampilan monokrom gelap yang sangat ringan (60fps), bar kuota putih bersih, serta panel **Models & Quota** terintegrasi.
-            - Pratinjau **Localhost Live Preview** (Mobile & Desktop 1024px), editor & diff berkas, kloning Git, serta terminal pengembangan siap pakai (Git, Bash, Node.js, Python 3, Go).
+            - Shell **Java Murni Android SDK** (tanpa Kotlin, tanpa AndroidX/Material/Coroutines/Tink) sehingga APK dan penggunaan RAM jauh lebih ringan.
+            - Profil build **`${{ github.event.inputs.build_profile || 'lite' }}`** (secara bawaan menyertakan `agy`, `bash`, `git`, `ripgrep` tanpa membundel runtime berat Node/Python/Go/Yaegi).
+            - Tampilan monokrom gelap ringan, panel **Models & Quota**, **Localhost Live Preview**, editor & diff berkas, serta kloning Git.
             - Tombol **Update** otomatis di sidebar saat versi terbaru dirilis.
           files: |
             dist/Singularity-arm64.apk
