@@ -397,7 +397,15 @@ public final class StorageHelper {
             throw new IOException("Unable to create parent directory: " + parent.getAbsolutePath());
         }
 
-        try (InputStream src = assets.open(assetPath)) {
+        InputStream opened;
+        try {
+            opened = assets.open(assetPath);
+        } catch (IOException openErr) {
+            // AssetManager.list() returns an empty array for both files and empty folders.
+            return;
+        }
+
+        try (InputStream src = opened) {
             File tmpFile = new File(parent, ".tmp-" + destPath.getName());
             try (FileOutputStream dst = new FileOutputStream(tmpFile)) {
                 int read;
@@ -413,8 +421,6 @@ public final class StorageHelper {
                 tmpFile.delete();
                 throw new IOException("Failed to finalize extracted asset: " + destPath.getAbsolutePath());
             }
-        } catch (IOException openErr) {
-            // AssetManager.list() returns an empty array for both files and empty folders.
         }
     }
 

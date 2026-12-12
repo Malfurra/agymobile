@@ -938,6 +938,8 @@ impl EngineConfig {
             for p in [
                 "/data/data/dev.codedroid/shared_prefs",
                 "/data/user/0/dev.codedroid/shared_prefs",
+                "/data/data/dev.singularity.app/shared_prefs",
+                "/data/user/0/dev.singularity.app/shared_prefs",
             ] {
                 dirs.push(canonical_or_clone(Path::new(p)));
             }

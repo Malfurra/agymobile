@@ -4,9 +4,12 @@ import android.app.Activity;
 import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
+import android.content.pm.PackageManager;
+import android.content.pm.ResolveInfo;
 import android.graphics.Color;
 import android.net.Uri;
 import android.os.Bundle;
+import android.provider.Browser;
 import android.security.keystore.KeyGenParameterSpec;
 import android.security.keystore.KeyProperties;
 import android.util.Base64;
@@ -14,6 +17,9 @@ import android.util.Log;
 import java.nio.charset.StandardCharsets;
 import java.security.GeneralSecurityException;
 import java.security.KeyStore;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Set;
 import javax.crypto.Cipher;
 import javax.crypto.KeyGenerator;
 import javax.crypto.SecretKey;
@@ -32,16 +38,24 @@ public final class AuthManager {
     private static final String CALLBACK_HOST = "auth";
     private static final int GCM_TAG_BITS = 128;
 
+    private static final String ACTION_CUSTOM_TABS_SERVICE =
+            "android.support.customtabs.action.CustomTabsService";
     private static final String EXTRA_CUSTOM_TABS_SESSION = "android.support.customtabs.extra.SESSION";
     private static final String EXTRA_CUSTOM_TABS_TOOLBAR_COLOR = "android.support.customtabs.extra.TOOLBAR_COLOR";
     private static final String EXTRA_CUSTOM_TABS_NAV_BAR_COLOR = "androidx.browser.customtabs.extra.NAVIGATION_BAR_COLOR";
     private static final String EXTRA_CUSTOM_TABS_COLOR_SCHEME = "androidx.browser.customtabs.extra.COLOR_SCHEME";
-    private static final String EXTRA_CUSTOM_TABS_HEIGHT_PX = "androidx.browser.customtabs.extra.INITIAL_ACTIVITY_HEIGHT_PX";
-    private static final String EXTRA_CUSTOM_TABS_RESIZE_BEHAVIOR = "androidx.browser.customtabs.extra.ACTIVITY_HEIGHT_RESIZE_BEHAVIOR";
-    private static final String EXTRA_CUSTOM_TABS_CORNER_RADIUS_DP = "androidx.browser.customtabs.extra.TOOLBAR_CORNER_RADIUS_DP";
     private static final String EXTRA_CUSTOM_TABS_TITLE_VISIBILITY = "android.support.customtabs.extra.TITLE_VISIBILITY";
     private static final String EXTRA_CUSTOM_TABS_SHARE_STATE = "androidx.browser.customtabs.extra.SHARE_STATE";
-    private static final String EXTRA_CUSTOM_TABS_URL_BAR_HIDING = "android.support.customtabs.extra.ENABLE_URLBAR_HIDING";
+
+    private static final String[] PREFERRED_CUSTOM_TABS_PACKAGES = {
+            "com.android.chrome",
+            "com.chrome.beta",
+            "com.chrome.dev",
+            "com.sec.android.app.sbrowser",
+            "com.brave.browser",
+            "com.microsoft.emmx",
+            "org.mozilla.firefox"
+    };
 
     private final Context appContext;
     private final Object prefsLock = new Object();
@@ -119,35 +133,76 @@ public final class AuthManager {
         }
 
         int bgColor = Color.parseColor("#0D0D10");
-        int sheetHeightPx = Math.max(
-                520,
-                (int) (activity.getResources().getDisplayMetrics().heightPixels * 0.78f)
-        );
 
-        // Tier 1: Dark rounded in-app Custom Tabs bottom sheet (cornerRadiusDp max 16dp)
-        try {
-            Intent sheetIntent = buildBaseCustomTabIntent(uri, bgColor);
-            sheetIntent.putExtra(EXTRA_CUSTOM_TABS_HEIGHT_PX, sheetHeightPx);
-            sheetIntent.putExtra(EXTRA_CUSTOM_TABS_RESIZE_BEHAVIOR, 1);
-            sheetIntent.putExtra(EXTRA_CUSTOM_TABS_CORNER_RADIUS_DP, 16);
-            sheetIntent.putExtra(EXTRA_CUSTOM_TABS_URL_BAR_HIDING, true);
-            activity.startActivity(sheetIntent);
-            return;
-        } catch (Exception ignored) {
+        // Tier 1: Full-screen dark Custom Tab pinned to a resolved Custom Tabs browser package.
+        String customTabsPkg = resolveCustomTabsPackage(activity, uri);
+        if (customTabsPkg != null) {
+            try {
+                Intent tabIntent = buildBaseCustomTabIntent(uri, bgColor);
+                tabIntent.addCategory(Intent.CATEGORY_BROWSABLE);
+                tabIntent.setPackage(customTabsPkg);
+                tabIntent.putExtra(Browser.EXTRA_APPLICATION_ID, activity.getPackageName());
+                if (tabIntent.resolveActivity(activity.getPackageManager()) != null) {
+                    activity.startActivity(tabIntent);
+                    return;
+                }
+            } catch (Exception err) {
+                Log.w(TAG, "Custom Tab launch failed for " + customTabsPkg + ": " + err.getMessage());
+            }
         }
 
-        // Tier 2: Standard dark Custom Tab
-        try {
-            Intent tabIntent = buildBaseCustomTabIntent(uri, bgColor);
-            activity.startActivity(tabIntent);
-            return;
-        } catch (Exception ignored) {
-        }
-
-        // Tier 3: Generic browser fallback
+        // Tier 2: Plain system browser ACTION_VIEW intent.
         Intent fallback = new Intent(Intent.ACTION_VIEW, uri);
         fallback.addCategory(Intent.CATEGORY_BROWSABLE);
-        activity.startActivity(fallback);
+        try {
+            if (fallback.resolveActivity(activity.getPackageManager()) != null) {
+                activity.startActivity(fallback);
+                return;
+            }
+        } catch (Exception err) {
+            Log.w(TAG, "Direct ACTION_VIEW browser fallback failed: " + err.getMessage());
+        }
+
+        // Tier 3: Explicit browser chooser.
+        activity.startActivity(Intent.createChooser(fallback, "Sign in with Google"));
+    }
+
+    @SuppressWarnings("deprecation")
+    private static String resolveCustomTabsPackage(Context context, Uri uri) {
+        try {
+            PackageManager pm = context.getPackageManager();
+            List<ResolveInfo> services = pm.queryIntentServices(new Intent(ACTION_CUSTOM_TABS_SERVICE), 0);
+            if (services == null || services.isEmpty()) {
+                return null;
+            }
+            Set<String> supported = new HashSet<>();
+            for (ResolveInfo info : services) {
+                if (info.serviceInfo != null && info.serviceInfo.packageName != null) {
+                    supported.add(info.serviceInfo.packageName);
+                }
+            }
+            if (supported.isEmpty()) {
+                return null;
+            }
+            Intent viewIntent = new Intent(Intent.ACTION_VIEW, uri);
+            viewIntent.addCategory(Intent.CATEGORY_BROWSABLE);
+            ResolveInfo defaultView = pm.resolveActivity(viewIntent, PackageManager.MATCH_DEFAULT_ONLY);
+            if (defaultView != null && defaultView.activityInfo != null) {
+                String defPkg = defaultView.activityInfo.packageName;
+                if (supported.contains(defPkg)) {
+                    return defPkg;
+                }
+            }
+            for (String preferred : PREFERRED_CUSTOM_TABS_PACKAGES) {
+                if (supported.contains(preferred)) {
+                    return preferred;
+                }
+            }
+            return supported.iterator().next();
+        } catch (Exception err) {
+            Log.w(TAG, "Failed resolving Custom Tabs package: " + err.getMessage());
+            return null;
+        }
     }
 
     private Intent buildBaseCustomTabIntent(Uri uri, int toolbarColor) {

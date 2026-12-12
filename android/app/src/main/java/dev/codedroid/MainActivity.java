@@ -31,6 +31,7 @@ import android.os.Environment;
 import android.os.Handler;
 import android.os.IBinder;
 import android.os.Looper;
+import android.os.Message;
 import android.util.Log;
 import android.util.TypedValue;
 import android.view.Gravity;
@@ -59,6 +60,9 @@ import java.util.HashMap;
 import java.util.Map;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.ScheduledFuture;
+import java.util.concurrent.TimeUnit;
 import org.json.JSONObject;
 
 /**
@@ -92,6 +96,9 @@ public final class MainActivity extends Activity {
 
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
     private final ExecutorService bgExecutor = Executors.newSingleThreadExecutor();
+    private final ScheduledExecutorService authWatcherExecutor = Executors.newSingleThreadScheduledExecutor();
+    private ScheduledFuture<?> authWatcherTask;
+    private volatile boolean authWatcherRunning;
 
     private EngineService engineService;
     private boolean serviceBound;
@@ -203,20 +210,35 @@ public final class MainActivity extends Activity {
         }
         refreshStorageKeyVisibility();
         if (activeEndpoint != null && pendingAuthUri == null) {
-            bgExecutor.execute(() -> {
-                try {
-                    String statusJson = NativeBridge.getAuthStatus();
-                    mainHandler.post(() -> {
-                        if (statusJson != null && !statusJson.equals(latestAuthStatusJson)) {
-                            pushAuthStatusToWeb(statusJson);
-                        }
-                    });
-                    authManager.persistEngineCredentialsBlocking();
-                } catch (Throwable err) {
-                    Log.w(TAG, "Auth status sync on resume skipped: " + err.getMessage());
-                }
-            });
+            syncAuthStatusAsync();
+            if (authWatcherRunning) {
+                authWatcherExecutor.schedule(this::syncAuthStatusAsync, 1500L, TimeUnit.MILLISECONDS);
+                authWatcherExecutor.schedule(this::syncAuthStatusAsync, 3500L, TimeUnit.MILLISECONDS);
+            }
         }
+    }
+
+    private void syncAuthStatusAsync() {
+        bgExecutor.execute(() -> {
+            try {
+                String statusJson = NativeBridge.getAuthStatus();
+                boolean authed = statusJson != null && statusJson.contains("\"authenticated\":true");
+                if (authed) {
+                    stopNativeAuthCompletionWatcher();
+                }
+                mainHandler.post(() -> {
+                    if (statusJson != null && !statusJson.equals(latestAuthStatusJson)) {
+                        pushAuthStatusToWeb(statusJson);
+                    }
+                    if (authed && engineService != null) {
+                        engineService.updateCachedAuthStatus(statusJson);
+                    }
+                });
+                authManager.persistEngineCredentialsBlocking();
+            } catch (Throwable err) {
+                Log.w(TAG, "Auth status sync on resume skipped: " + err.getMessage());
+            }
+        });
     }
 
     @Override
@@ -283,6 +305,8 @@ public final class MainActivity extends Activity {
         if (filePickerBridge != null) {
             filePickerBridge.shutdown();
         }
+        stopNativeAuthCompletionWatcher();
+        authWatcherExecutor.shutdownNow();
         bgExecutor.shutdownNow();
         if (webView != null) {
             webView.removeJavascriptInterface(JS_HOST_NAME);
@@ -662,6 +686,8 @@ public final class MainActivity extends Activity {
         settings.setJavaScriptEnabled(true);
         settings.setDomStorageEnabled(true);
         settings.setDatabaseEnabled(true);
+        settings.setSupportMultipleWindows(true);
+        settings.setJavaScriptCanOpenWindowsAutomatically(true);
         settings.setSupportZoom(false);
         settings.setBuiltInZoomControls(false);
         settings.setDisplayZoomControls(false);
@@ -720,6 +746,43 @@ public final class MainActivity extends Activity {
         });
 
         webView.setWebChromeClient(new WebChromeClient() {
+            @Override
+            public boolean onCreateWindow(
+                    WebView view,
+                    boolean isDialog,
+                    boolean isUserGesture,
+                    Message resultMsg
+            ) {
+                if (resultMsg == null || !(resultMsg.obj instanceof WebView.WebViewTransport)) {
+                    return false;
+                }
+                WebView transportView = new WebView(MainActivity.this);
+                transportView.setWebViewClient(new WebViewClient() {
+                    @Override
+                    public boolean shouldOverrideUrlLoading(WebView v, WebResourceRequest request) {
+                        Uri uri = request.getUrl();
+                        if (uri != null && ("https".equalsIgnoreCase(uri.getScheme())
+                                || ("http".equalsIgnoreCase(uri.getScheme()) && isLoopbackHost(uri.getHost())))) {
+                            try {
+                                authManager.launchAuthSheet(MainActivity.this, uri.toString(), null);
+                                startNativeAuthCompletionWatcher();
+                            } catch (Exception err) {
+                                String msg = err.getMessage() != null ? err.getMessage() : "Unable to open Google sign-in";
+                                Toast.makeText(MainActivity.this, msg, Toast.LENGTH_LONG).show();
+                                dispatchJs("window.__CODEDROID_BRIDGE__ && window.__CODEDROID_BRIDGE__.onAuthLaunchError("
+                                        + JSONObject.quote(msg) + ");");
+                            }
+                        }
+                        v.destroy();
+                        return true;
+                    }
+                });
+                WebView.WebViewTransport transport = (WebView.WebViewTransport) resultMsg.obj;
+                transport.setWebView(transportView);
+                resultMsg.sendToTarget();
+                return true;
+            }
+
             @Override
             public boolean onConsoleMessage(ConsoleMessage consoleMessage) {
                 Log.d(
@@ -879,6 +942,52 @@ public final class MainActivity extends Activity {
         storageKeyButton.setVisibility(
                 StorageHelper.hasAllFilesAccess(this) ? View.GONE : View.VISIBLE
         );
+    }
+
+    private boolean isTrustedWebViewOrigin() {
+        return isLoopbackEndpointUrl(webView != null ? webView.getUrl() : null)
+                || (pageLoaded && activeEndpoint != null);
+    }
+
+    private synchronized void startNativeAuthCompletionWatcher() {
+        stopNativeAuthCompletionWatcher();
+        authWatcherRunning = true;
+        final long startedAt = System.currentTimeMillis();
+        authWatcherTask = authWatcherExecutor.scheduleAtFixedRate(() -> {
+            if (!authWatcherRunning || System.currentTimeMillis() - startedAt > 180_000L) {
+                stopNativeAuthCompletionWatcher();
+                return;
+            }
+            try {
+                String statusJson = NativeBridge.getAuthStatus();
+                if (statusJson != null && statusJson.contains("\"authenticated\":true")) {
+                    stopNativeAuthCompletionWatcher();
+                    authManager.persistEngineCredentialsBlocking();
+                    mainHandler.post(() -> {
+                        latestAuthStatusJson = statusJson;
+                        if (engineService != null) {
+                            engineService.updateCachedAuthStatus(statusJson);
+                        }
+                        pushAuthStatusToWeb(statusJson);
+                        Intent bringToFront = new Intent(MainActivity.this, MainActivity.class);
+                        bringToFront.addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP | Intent.FLAG_ACTIVITY_SINGLE_TOP);
+                        try {
+                            startActivity(bringToFront);
+                        } catch (Exception ignored) {
+                        }
+                    });
+                }
+            } catch (Throwable ignored) {
+            }
+        }, 1200L, 1200L, TimeUnit.MILLISECONDS);
+    }
+
+    private synchronized void stopNativeAuthCompletionWatcher() {
+        authWatcherRunning = false;
+        if (authWatcherTask != null) {
+            authWatcherTask.cancel(false);
+            authWatcherTask = null;
+        }
     }
 
     private boolean isLoopbackEndpointUrl(String rawUrl) {
@@ -1119,11 +1228,11 @@ public final class MainActivity extends Activity {
         }
     }
 
-    private final class WebHostInterface {
+    public final class WebHostInterface {
         @JavascriptInterface
         public void onModifiersCleared() {
             runOnUiThread(() -> {
-                if (!isLoopbackEndpointUrl(webView.getUrl())) return;
+                if (!isTrustedWebViewOrigin()) return;
                 stickyState.put("ctrl", false);
                 stickyState.put("alt", false);
                 stickyState.put("shift", false);
@@ -1134,15 +1243,15 @@ public final class MainActivity extends Activity {
         @JavascriptInterface
         public void launchAuthUrl(String url) {
             runOnUiThread(() -> {
-                if (!isLoopbackEndpointUrl(webView.getUrl())) return;
+                if (!isTrustedWebViewOrigin()) return;
                 try {
                     authManager.launchAuthSheet(MainActivity.this, url, null);
+                    startNativeAuthCompletionWatcher();
                 } catch (Exception err) {
-                    Toast.makeText(
-                            MainActivity.this,
-                            err.getMessage() != null ? err.getMessage() : "Unable to launch Google sign-in",
-                            Toast.LENGTH_LONG
-                    ).show();
+                    String msg = err.getMessage() != null ? err.getMessage() : "Unable to launch Google sign-in";
+                    Toast.makeText(MainActivity.this, msg, Toast.LENGTH_LONG).show();
+                    dispatchJs("window.__CODEDROID_BRIDGE__ && window.__CODEDROID_BRIDGE__.onAuthLaunchError("
+                            + JSONObject.quote(msg) + ");");
                 }
             });
         }
@@ -1150,7 +1259,7 @@ public final class MainActivity extends Activity {
         @JavascriptInterface
         public void openFilePicker(boolean allowMultiple) {
             runOnUiThread(() -> {
-                if (!isLoopbackEndpointUrl(webView.getUrl())) return;
+                if (!isTrustedWebViewOrigin()) return;
                 filePickerBridge.open(allowMultiple);
             });
         }
@@ -1158,7 +1267,8 @@ public final class MainActivity extends Activity {
         @JavascriptInterface
         public void onAuthCompleted() {
             runOnUiThread(() -> {
-                if (!isLoopbackEndpointUrl(webView.getUrl())) return;
+                if (!isTrustedWebViewOrigin()) return;
+                stopNativeAuthCompletionWatcher();
                 bgExecutor.execute(() -> {
                     try {
                         authManager.persistEngineCredentialsBlocking();
@@ -1184,7 +1294,8 @@ public final class MainActivity extends Activity {
         @JavascriptInterface
         public void onLogout() {
             runOnUiThread(() -> {
-                if (!isLoopbackEndpointUrl(webView.getUrl())) return;
+                if (!isTrustedWebViewOrigin()) return;
+                stopNativeAuthCompletionWatcher();
                 authManager.clearStoredCredentials();
                 latestAuthStatusJson = null;
                 bgExecutor.execute(() -> {
@@ -1205,7 +1316,7 @@ public final class MainActivity extends Activity {
         @JavascriptInterface
         public void setKeybarVisible(boolean visible) {
             runOnUiThread(() -> {
-                if (!isLoopbackEndpointUrl(webView.getUrl())) return;
+                if (!isTrustedWebViewOrigin()) return;
                 int vis = visible ? View.VISIBLE : View.GONE;
                 keybarDivider.setVisibility(vis);
                 keybarContainer.setVisibility(vis);
@@ -1220,7 +1331,7 @@ public final class MainActivity extends Activity {
         @JavascriptInterface
         public void requestStorageAccess() {
             runOnUiThread(() -> {
-                if (!isLoopbackEndpointUrl(webView.getUrl())) return;
+                if (!isTrustedWebViewOrigin()) return;
                 MainActivity.this.requestStorageAccess();
             });
         }
@@ -1253,7 +1364,7 @@ public final class MainActivity extends Activity {
         @JavascriptInterface
         public void downloadAndInstallUpdate(String apkUrl, String version) {
             runOnUiThread(() -> {
-                if (!isLoopbackEndpointUrl(webView.getUrl())) return;
+                if (!isTrustedWebViewOrigin()) return;
                 String cleanUrl = apkUrl != null ? apkUrl.trim() : "";
                 if (!cleanUrl.startsWith(TRUSTED_RELEASE_PREFIX)) {
                     Toast.makeText(MainActivity.this, "Blocked untrusted update URL", Toast.LENGTH_SHORT).show();

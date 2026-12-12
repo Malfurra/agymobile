@@ -1583,7 +1583,7 @@ impl AuthManager {
         let _ = stdin.flush().await;
 
         enum InitOutcome {
-            Ok,
+            Ok(String),
             RpcError(String),
             StdoutClosed,
         }
@@ -1600,7 +1600,8 @@ impl AuthManager {
                                 .to_string();
                             return InitOutcome::RpcError(msg);
                         }
-                        return InitOutcome::Ok;
+                        let method_id = resolve_acp_oauth_method_id(&val);
+                        return InitOutcome::Ok(method_id);
                     }
                 }
             }
@@ -1608,8 +1609,8 @@ impl AuthManager {
         })
         .await;
 
-        match init_result {
-            Ok(InitOutcome::Ok) => {}
+        let auth_method_id = match init_result {
+            Ok(InitOutcome::Ok(method_id)) => method_id,
             Ok(InitOutcome::RpcError(msg)) => {
                 let _ = child.kill().await;
                 let _ = child.wait().await;
@@ -1638,13 +1639,13 @@ impl AuthManager {
                     &stderr_tail,
                 )));
             }
-        }
+        };
 
         let auth_req = serde_json::json!({
             "jsonrpc": "2.0",
             "id": 2,
             "method": "authenticate",
-            "params": { "methodId": "oauth-personal" }
+            "params": { "methodId": auth_method_id }
         });
         let auth_line = format!("{auth_req}\n");
         if let Err(err) = stdin.write_all(auth_line.as_bytes()).await {
@@ -2758,6 +2759,28 @@ fn extract_https_url(line: &str) -> Option<String> {
         }
     }
     None
+}
+
+fn resolve_acp_oauth_method_id(init_response: &serde_json::Value) -> String {
+    if let Some(methods) = init_response
+        .pointer("/result/authMethods")
+        .and_then(|v| v.as_array())
+    {
+        let ids: Vec<&str> = methods
+            .iter()
+            .filter_map(|m| m.get("id").and_then(|v| v.as_str()))
+            .collect();
+        if let Some(&exact) = ids.iter().find(|&&id| id == "oauth-personal") {
+            return exact.to_string();
+        }
+        if let Some(&matched) = ids.iter().find(|&&id| {
+            let lower = id.to_ascii_lowercase();
+            lower.contains("oauth") || lower.contains("google")
+        }) {
+            return matched.to_string();
+        }
+    }
+    "oauth-personal".to_string()
 }
 
 fn extract_google_oauth_url(line: &str) -> Option<String> {
