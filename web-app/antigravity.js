@@ -262,7 +262,7 @@
     snowParticles: [],
     stepTimerId: null,
     termux: null,
-    ubuntuStatus: null,
+    termuxStatus: null,
     uiPrefs: (() => {
       try {
         const parsed = JSON.parse(window.localStorage.getItem('singularity_ui_prefs_v1') || '{}');
@@ -2179,7 +2179,7 @@
       '<button type="button" class="agy-pop-item" data-attach-act="root"><span class="agy-pop-main"><span class="agy-pop-title">Device Root (/)</span><span class="agy-pop-sub">/storage, /system, /vendor, /etc, /proc</span></span><span class="agy-chip-badge">FS</span></button>' +
       '<button type="button" class="agy-pop-item" data-attach-act="apps"><span class="agy-pop-main"><span class="agy-pop-title">Installed Apps &amp; APKs</span><span class="agy-pop-sub">Lihat semua aplikasi terpasang &amp; tag info/APK</span></span><span class="agy-chip-badge">APPS</span></button>' +
       '<button type="button" class="agy-pop-item" data-attach-act="system"><span class="agy-pop-main"><span class="agy-pop-title">System File Picker (*/*)</span><span class="agy-pop-sub">Gambar, PDF, APK, kode, JSON, log, ZIP</span></span><span class="agy-chip-badge">FILE</span></button>' +
-      '<button type="button" class="agy-pop-item" data-attach-act="terminal"><span class="agy-pop-main"><span class="agy-pop-title">Last Terminal Output</span><span class="agy-pop-sub">Lampirkan log terminal Ubuntu terakhir</span></span><span class="agy-chip-badge">TERM</span></button>'
+      '<button type="button" class="agy-pop-item" data-attach-act="terminal"><span class="agy-pop-main"><span class="agy-pop-title">Last Terminal Output</span><span class="agy-pop-sub">Lampirkan log terminal Termux terakhir</span></span><span class="agy-chip-badge">TERM</span></button>'
     );
   }
 
@@ -3445,7 +3445,7 @@
       if (cnt > 0) {
         tasks.push({
           kind: 'terminal',
-          title: 'Ubuntu 24.04 LTS Terminal (' + cnt + (cnt === 1 ? ' session)' : ' sessions)'),
+          title: 'Termux Terminal (' + cnt + (cnt === 1 ? ' session)' : ' sessions)'),
           badge: 'TTY'
         });
       }
@@ -4084,7 +4084,7 @@
   }
 
   /* =========================================================================
-   * 1:1 Termux Mobile + Ubuntu 24.04 LTS Terminal Controller Bridge
+   * 1:1 Termux Mobile Terminal Controller Bridge
    * ========================================================================= */
   function ensureTermuxMounted() {
     if (state.termux) return state.termux;
@@ -4116,7 +4116,7 @@
     const tmx = ensureTermuxMounted();
     if (!tmx) return;
     if (forceRestart) {
-      await tmx.createSession('ubuntu');
+      await tmx.createSession('termux');
     } else {
       await tmx.ensureReadyAndOpen();
     }
@@ -4592,11 +4592,17 @@
       { id: 'appearance', label: 'Appearance', title: 'Appearance', sub: 'Customize theme, typography, contrast, and seasonal snow.' },
       { id: 'notifications', label: 'Notifications', title: 'Notifications', sub: 'Manage your notification and sound preferences.' },
       { id: 'models', label: 'Models', title: 'Models & Usage', sub: 'Manage your model quota, plan, and default effort.' },
-      { id: 'environment', label: 'Environment', title: 'Environment', sub: 'Configure environment variables and Ubuntu 24.04 runtimes.' },
+      { id: 'environment', label: 'Environment', title: 'Environment', sub: 'Configure environment variables and Termux pkg runtimes.' },
       { id: 'browser', label: 'Browser', title: 'Browser', sub: 'Configure built-in localhost preview and link behavior.' }
     ];
 
+    let lastSettingsTab = state.settingsTab;
     const renderSettings = () => {
+      const prevNav = els.modalRoot.querySelector('.agy-set-nav');
+      const prevNavScrollLeft = prevNav ? prevNav.scrollLeft : 0;
+      const prevBody = document.getElementById('agy-set-body');
+      const prevBodyScrollTop = prevBody ? prevBody.scrollTop : 0;
+
       const p = state.uiPrefs;
       const auth = state.auth || {};
       const tier = resolveEffectiveTier(state.usageData);
@@ -4792,8 +4798,8 @@
           '</div>';
       } else if (activeMeta.id === 'environment') {
         const items = [
-          ['Ubuntu 24.04 LTS (PRoot)', rt.ubuntu],
-          ['PRoot Container Engine', rt.proot],
+          ['Termux Package Manager (pkg)', rt.pkg],
+          ['cURL HTTPS Client', rt.curl],
           ['Antigravity CLI (agy)', rt.agy],
           ['Git + HTTPS', rt.git && rt.git_https],
           ['GNU Bash', rt.bash],
@@ -4819,8 +4825,8 @@
           '</div>' +
           '<div>' +
             '<div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:6px">' +
-              '<span class="agy-set-sec-title" style="margin:0">Ubuntu 24.04 &amp; On-Device Runtimes</span>' +
-              '<button type="button" class="agy-mini-btn" id="agy-set-ubuntu">Open Terminal</button>' +
+              '<span class="agy-set-sec-title" style="margin:0">Termux Native &amp; On-Device Runtimes</span>' +
+              '<button type="button" class="agy-mini-btn" id="agy-set-termux">Open Termux</button>' +
             '</div>' +
             '<div class="agy-runtime-grid">' +
               items.map(([label, ok]) =>
@@ -4889,6 +4895,18 @@
           '</div>' +
         '</div>';
       els.modalRoot.classList.add('is-open');
+
+      // Preserve horizontal Settings navbar scroll position and same-tab scroll so tapping
+      // a tab on mobile never snaps the navbar back to the left edge.
+      const nextNav = els.modalRoot.querySelector('.agy-set-nav');
+      if (nextNav && prevNavScrollLeft > 0) {
+        nextNav.scrollLeft = prevNavScrollLeft;
+      }
+      const nextBody = document.getElementById('agy-set-body');
+      if (nextBody && prevBodyScrollTop > 0 && lastSettingsTab === activeMeta.id) {
+        nextBody.scrollTop = prevBodyScrollTop;
+      }
+      lastSettingsTab = activeMeta.id;
 
       const searchEl = document.getElementById('agy-set-search');
       if (searchEl) {
@@ -4976,8 +4994,8 @@
         saveUiPrefs();
         renderSettings();
       };
-      const btnUbuntu = document.getElementById('agy-set-ubuntu');
-      if (btnUbuntu) btnUbuntu.onclick = () => { closeModal(); setAuxOpen(true, 'terminal'); };
+      const btnTermux = document.getElementById('agy-set-termux');
+      if (btnTermux) btnTermux.onclick = () => { closeModal(); setAuxOpen(true, 'terminal'); };
       const btnUpd = document.getElementById('agy-set-update');
       if (btnUpd) btnUpd.onclick = () => {
         if (state.updateInfo && state.updateInfo.update_available) triggerAppUpdate();

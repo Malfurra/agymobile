@@ -32,9 +32,6 @@ public final class StorageHelper {
     private static final String ASSET_AGY_BIN = "agy-bin";
     private static final String AGY_XZ_ASSET = "agy-bin/agy.bin.xz";
     private static final String ASSET_RUNTIMES = "runtimes";
-    private static final String ASSET_UBUNTU = "ubuntu";
-    private static final String UBUNTU_ROOTFS_XZ_ASSET = "ubuntu/ubuntu-24.04-rootfs.tar.xz";
-    private static final String UBUNTU_ROOTFS_GZ_ASSET = "ubuntu/ubuntu-24.04-rootfs.tar.gz";
     private static final String STAMP_FILE_NAME = ".codedroid-asset-stamp";
     private static final String HEAVY_STAMP_FILE_NAME = ".codedroid-heavy-runtimes-stamp";
     private static final int COPY_BUFFER_BYTES = 128 * 1024;
@@ -144,9 +141,8 @@ public final class StorageHelper {
         AssetManager assets = context.getAssets();
         byte[] buffer = new byte[COPY_BUFFER_BYTES];
 
-        // Stage bundled Ubuntu 24.04 LTS base rootfs tarball in background when not yet installed.
-        // Preserves user-installed apt packages across app updates when `.ubuntu-ready` exists.
-        stageUbuntuRootfsTarballIfNeeded(assets, paths, buffer);
+        // Reclaim storage from legacy Ubuntu rootfs installations if upgrading from an older build.
+        cleanupLegacyUbuntuRootfs(paths);
 
         if (!hasAssetEntries(assets, ASSET_RUNTIMES)) {
             return;
@@ -266,70 +262,22 @@ public final class StorageHelper {
         writeUtf8File(new File(agyBinDir, STAMP_FILE_NAME), stamp);
     }
 
-    private static void stageUbuntuRootfsTarballIfNeeded(
-            AssetManager assets,
-            SandboxPaths paths,
-            byte[] buffer
-    ) throws IOException {
-        if (!hasAssetEntries(assets, ASSET_UBUNTU)) {
-            return;
-        }
-        File ubuntuReadyStamp = new File(paths.prefixDir, "ubuntu-24.04/.ubuntu-ready");
-        if (ubuntuReadyStamp.isFile()) {
-            return;
+    private static void cleanupLegacyUbuntuRootfs(SandboxPaths paths) {
+        File legacyRootfs = new File(paths.prefixDir, "ubuntu-24.04");
+        if (legacyRootfs.exists()) {
+            deleteRecursively(legacyRootfs);
         }
         File tmpDir = new File(paths.prefixDir, "tmp");
-        if (!tmpDir.exists()) {
-            tmpDir.mkdirs();
-        }
-
-        String assetName = null;
-        String destName = null;
-        String[] entries = assets.list(ASSET_UBUNTU);
-        if (entries != null) {
-            for (String e : entries) {
-                if ("ubuntu-24.04-rootfs.tar.xz".equals(e)) {
-                    assetName = UBUNTU_ROOTFS_XZ_ASSET;
-                    destName = "ubuntu-24.04-rootfs.tar.xz";
-                    break;
-                }
+        for (String name : new String[]{
+                "ubuntu-24.04-rootfs.tar.xz",
+                "ubuntu-24.04-rootfs.tar.gz",
+                "ubuntu-24.04-rootfs.tar.xz.part",
+                "ubuntu-24.04-rootfs.tar.gz.part"
+        }) {
+            File f = new File(tmpDir, name);
+            if (f.exists()) {
+                f.delete();
             }
-            if (assetName == null) {
-                for (String e : entries) {
-                    if ("ubuntu-24.04-rootfs.tar.gz".equals(e)) {
-                        assetName = UBUNTU_ROOTFS_GZ_ASSET;
-                        destName = "ubuntu-24.04-rootfs.tar.gz";
-                        break;
-                    }
-                }
-            }
-        }
-        if (assetName == null || destName == null) {
-            return;
-        }
-
-        File destTar = new File(tmpDir, destName);
-        if (destTar.isFile() && destTar.length() > 1024 * 1024) {
-            return;
-        }
-        File partTar = new File(tmpDir, destName + ".part");
-        try (InputStream in = new BufferedInputStream(assets.open(assetName), COPY_BUFFER_BYTES);
-             BufferedOutputStream out = new BufferedOutputStream(new FileOutputStream(partTar), COPY_BUFFER_BYTES)) {
-            int read;
-            while ((read = in.read(buffer)) != -1) {
-                out.write(buffer, 0, read);
-            }
-            out.flush();
-        } catch (IOException err) {
-            partTar.delete();
-            throw err;
-        }
-        if (destTar.exists()) {
-            destTar.delete();
-        }
-        if (!partTar.renameTo(destTar)) {
-            partTar.delete();
-            throw new IOException("Failed to finalize staged Ubuntu 24.04 rootfs archive");
         }
     }
 

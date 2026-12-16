@@ -45,21 +45,30 @@ const MANAGED_NATIVE_BINARIES: &[(&str, &str)] = &[
     ("rg", "librg.so"),
     ("git", "libgit.so"),
     ("bash", "libbash.so"),
-    ("proot", "libproot.so"),
+    ("pkg", "libpkg.so"),
+    ("apt", "libpkg.so"),
+    ("apt-get", "libpkg.so"),
+    ("dpkg", "libpkg.so"),
+    ("curl", "libcurl_bin.so"),
     ("tar", "libtar.so"),
     ("gzip", "libgzip.so"),
     ("xz", "libxz.so"),
+    ("zstd", "libzstd_bin.so"),
     ("busybox", "libbusybox.so"),
+    ("sh", "libbusybox.so"),
     ("ls", "libbusybox.so"),
     ("cat", "libbusybox.so"),
     ("cp", "libbusybox.so"),
     ("mv", "libbusybox.so"),
     ("rm", "libbusybox.so"),
     ("mkdir", "libbusybox.so"),
+    ("rmdir", "libbusybox.so"),
     ("touch", "libbusybox.so"),
     ("chmod", "libbusybox.so"),
     ("ln", "libbusybox.so"),
     ("grep", "libbusybox.so"),
+    ("egrep", "libbusybox.so"),
+    ("fgrep", "libbusybox.so"),
     ("find", "libbusybox.so"),
     ("sed", "libbusybox.so"),
     ("awk", "libbusybox.so"),
@@ -71,8 +80,42 @@ const MANAGED_NATIVE_BINARIES: &[(&str, &str)] = &[
     ("which", "libbusybox.so"),
     ("uname", "libbusybox.so"),
     ("ps", "libbusybox.so"),
+    ("top", "libbusybox.so"),
     ("env", "libbusybox.so"),
     ("id", "libbusybox.so"),
+    ("echo", "libbusybox.so"),
+    ("printf", "libbusybox.so"),
+    ("tr", "libbusybox.so"),
+    ("cut", "libbusybox.so"),
+    ("sort", "libbusybox.so"),
+    ("uniq", "libbusybox.so"),
+    ("xargs", "libbusybox.so"),
+    ("dirname", "libbusybox.so"),
+    ("basename", "libbusybox.so"),
+    ("realpath", "libbusybox.so"),
+    ("readlink", "libbusybox.so"),
+    ("stat", "libbusybox.so"),
+    ("du", "libbusybox.so"),
+    ("df", "libbusybox.so"),
+    ("free", "libbusybox.so"),
+    ("uptime", "libbusybox.so"),
+    ("whoami", "libbusybox.so"),
+    ("hostname", "libbusybox.so"),
+    ("date", "libbusybox.so"),
+    ("sleep", "libbusybox.so"),
+    ("kill", "libbusybox.so"),
+    ("pkill", "libbusybox.so"),
+    ("tee", "libbusybox.so"),
+    ("diff", "libbusybox.so"),
+    ("vi", "libbusybox.so"),
+    ("less", "libbusybox.so"),
+    ("more", "libbusybox.so"),
+    ("md5sum", "libbusybox.so"),
+    ("sha256sum", "libbusybox.so"),
+    ("base64", "libbusybox.so"),
+    ("unzip", "libbusybox.so"),
+    ("mktemp", "libbusybox.so"),
+    ("wget", "libbusybox.so"),
     ("python3", "libpython3.so"),
     ("python", "libpython3.so"),
     ("go", "libgo.so"),
@@ -294,9 +337,7 @@ pub struct EngineConfig {
     pub home_dir: PathBuf,
     pub tmp_dir: PathBuf,
     pub attachments_dir: PathBuf,
-    pub ubuntu_rootfs_dir: PathBuf,
-    pub ubuntu_proc_dir: PathBuf,
-    pub ubuntu_tarball_path: PathBuf,
+    pub termux_usr_dir: PathBuf,
     pub web_root_dir: PathBuf,
     pub extensions_dir: PathBuf,
     pub default_workspace_dir: PathBuf,
@@ -348,9 +389,7 @@ impl EngineConfig {
         let home_dir = prefix_dir.join("home");
         let tmp_dir = prefix_dir.join("tmp");
         let attachments_dir = tmp_dir.join("attachments");
-        let ubuntu_rootfs_dir = prefix_dir.join("ubuntu-24.04");
-        let ubuntu_proc_dir = etc_dir.join("ubuntu-proc");
-        let ubuntu_tarball_path = tmp_dir.join("ubuntu-24.04-rootfs.tar.xz");
+        let termux_usr_dir = prefix_dir.join("usr");
 
         for dir in [
             &prefix_dir,
@@ -364,6 +403,13 @@ impl EngineConfig {
             &home_dir,
             &tmp_dir,
             &attachments_dir,
+            &termux_usr_dir,
+            &termux_usr_dir.join("bin"),
+            &termux_usr_dir.join("lib"),
+            &termux_usr_dir.join("etc"),
+            &termux_usr_dir.join("share"),
+            &prefix_dir.join("var/lib/pkg/installed"),
+            &prefix_dir.join("var/lib/pkg/cache"),
             &extensions_dir,
             &default_workspace_dir,
         ] {
@@ -399,9 +445,7 @@ impl EngineConfig {
             home_dir,
             tmp_dir,
             attachments_dir,
-            ubuntu_rootfs_dir,
-            ubuntu_proc_dir,
-            ubuntu_tarball_path,
+            termux_usr_dir,
             web_root_dir,
             extensions_dir,
             default_workspace_dir,
@@ -450,6 +494,7 @@ impl EngineConfig {
         self.bootstrap_git_helpers();
         self.bootstrap_python_runtime();
         self.bootstrap_go_runtime();
+        self.bootstrap_termux_layout();
 
         let agy_mode = self.detect_agy_runtime();
         let agy_bin_path = self.bin_dir.join("agy");
@@ -615,13 +660,16 @@ impl EngineConfig {
         self.resolve_managed_binary("libyaegi.so", "yaegi")
     }
 
-    pub fn proot_binary(&self) -> Option<PathBuf> {
-        self.resolve_managed_binary("libproot.so", "proot")
+    pub fn pkg_binary(&self) -> Option<PathBuf> {
+        self.resolve_managed_binary("libpkg.so", "pkg")
     }
 
-    pub fn proot_loader_binary(&self) -> Option<PathBuf> {
-        let candidate = self.native_lib_dir.join("libprootloader.so");
-        candidate.is_file().then_some(candidate)
+    pub fn curl_binary(&self) -> Option<PathBuf> {
+        let usr_curl = self.termux_usr_dir.join("bin/curl");
+        if usr_curl.is_file() {
+            return Some(usr_curl);
+        }
+        self.resolve_managed_binary("libcurl_bin.so", "curl")
     }
 
     pub fn tar_binary(&self) -> Option<PathBuf> {
@@ -636,21 +684,46 @@ impl EngineConfig {
         self.resolve_managed_binary("libxz.so", "xz")
     }
 
-    pub fn ubuntu_tarball_candidate(&self) -> Option<PathBuf> {
-        for cand in [
-            self.ubuntu_tarball_path.clone(),
-            self.tmp_dir.join("ubuntu-24.04-rootfs.tar.xz"),
-            self.tmp_dir.join("ubuntu-24.04-rootfs.tar.gz"),
-        ] {
-            if cand.is_file() {
-                return Some(cand);
-            }
-        }
-        None
+    pub fn zstd_binary(&self) -> Option<PathBuf> {
+        self.resolve_managed_binary("libzstd_bin.so", "zstd")
     }
 
-    pub fn is_ubuntu_ready(&self) -> bool {
-        self.proot_binary().is_some() && crate::ubuntu::is_rootfs_ready(&self.ubuntu_rootfs_dir)
+    pub fn count_installed_pkg_packages(&self) -> usize {
+        let dir = self.prefix_dir.join("var/lib/pkg/installed");
+        let Ok(entries) = fs::read_dir(dir) else {
+            return 0;
+        };
+        entries
+            .flatten()
+            .filter(|e| e.path().extension().and_then(|s| s.to_str()) == Some("json"))
+            .count()
+    }
+
+    fn bootstrap_termux_layout(&self) {
+        let usr_bin = self.termux_usr_dir.join("bin");
+        let _ = ensure_dir(&usr_bin);
+        // Seed minimal fallback symlinks inside `$TERMUX_PREFIX/bin` only when absent so
+        // rewritten `#!/.../usr/bin/env` scripts work immediately, while letting `pkg install`
+        // cleanly replace them with full Termux packages later.
+        for name in ["env", "sh", "bash"] {
+            let link = usr_bin.join(name);
+            let target = self.bin_dir.join(name);
+            if link.symlink_metadata().is_err() && target.exists() {
+                let _ = sync_symlink(&link, &target);
+            }
+        }
+        // 1:1 Termux home shortcuts: `~/workspace` and `~/storage/shared`.
+        let ws_link = self.home_dir.join("workspace");
+        if self.default_workspace_dir.is_dir() {
+            let _ = sync_symlink(&ws_link, &self.default_workspace_dir);
+        }
+        let sdcard = Path::new("/storage/emulated/0");
+        if sdcard.is_dir() {
+            let storage_dir = self.home_dir.join("storage");
+            if ensure_dir(&storage_dir).is_ok() {
+                let _ = sync_symlink(&storage_dir.join("shared"), sdcard);
+            }
+        }
     }
 
     fn git_exec_dir(&self) -> PathBuf {
@@ -874,42 +947,51 @@ impl EngineConfig {
     }
 
     pub fn composed_path(&self) -> String {
+        let usr_bin = self.termux_usr_dir.join("bin");
+        let usr_bin_s = usr_bin.to_string_lossy();
         let bin = self.bin_dir.to_string_lossy();
         let sep = if cfg!(windows) { ";" } else { ":" };
+        let head_pair = format!("{usr_bin_s}{sep}{bin}");
         match std::env::var("PATH") {
             Ok(existing) if !existing.is_empty() => {
-                let already_first = existing.split(sep).next().is_some_and(|head| head == bin.as_ref());
-                if already_first {
+                if existing.starts_with(&head_pair) {
                     existing
                 } else {
-                    format!("{bin}{sep}{existing}")
+                    format!("{head_pair}{sep}{existing}")
                 }
             }
             _ => {
                 if cfg!(target_os = "android") {
-                    format!("{bin}:/system/bin:/system/xbin")
+                    format!("{head_pair}:/system/bin:/system/xbin")
                 } else {
-                    bin.into_owned()
+                    head_pair
                 }
             }
         }
     }
 
     pub fn composed_ld_library_path(&self) -> String {
+        let usr_lib = self.termux_usr_dir.join("lib");
+        let usr_lib_s = usr_lib.to_string_lossy();
         let native = self.native_lib_dir.to_string_lossy();
+        let head = format!("{usr_lib_s}:{native}");
         match std::env::var("LD_LIBRARY_PATH") {
             Ok(existing) if !existing.is_empty() => {
-                if existing.split(':').next() == Some(native.as_ref()) {
+                if existing.starts_with(&head) {
                     existing
                 } else {
-                    format!("{native}:{existing}")
+                    format!("{head}:{existing}")
                 }
             }
-            _ => native.into_owned(),
+            _ => head,
         }
     }
 
     pub fn ca_bundle_path(&self) -> Option<PathBuf> {
+        let pkg_ca = self.termux_usr_dir.join("etc/tls/cert.pem");
+        if pkg_ca.is_file() {
+            return Some(pkg_ca);
+        }
         let bundled = self.agy_runtime_dir.join("certs/ca-certificates.crt");
         if bundled.is_file() {
             return Some(bundled);
@@ -919,7 +1001,13 @@ impl EngineConfig {
 
     pub fn child_env(&self) -> BTreeMap<String, String> {
         let mut env = BTreeMap::new();
-        env.insert("PREFIX".to_string(), path_to_string(&self.prefix_dir));
+        env.insert("PREFIX".to_string(), path_to_string(&self.termux_usr_dir));
+        env.insert("TERMUX_PREFIX".to_string(), path_to_string(&self.termux_usr_dir));
+        env.insert("SINGULARITY_PREFIX".to_string(), path_to_string(&self.prefix_dir));
+        env.insert(
+            "SINGULARITY_NATIVE_LIB_DIR".to_string(),
+            path_to_string(&self.native_lib_dir),
+        );
         env.insert("HOME".to_string(), path_to_string(&self.home_dir));
         env.insert(
             "XDG_CONFIG_HOME".to_string(),
@@ -933,6 +1021,22 @@ impl EngineConfig {
         env.insert("TMP".to_string(), path_to_string(&self.tmp_dir));
         env.insert("TEMP".to_string(), path_to_string(&self.tmp_dir));
         env.insert("PATH".to_string(), self.composed_path());
+        env.insert(
+            "TERMINFO".to_string(),
+            path_to_string(&self.termux_usr_dir.join("share/terminfo")),
+        );
+        env.insert(
+            "PKG_CONFIG_PATH".to_string(),
+            path_to_string(&self.termux_usr_dir.join("lib/pkgconfig")),
+        );
+        env.insert(
+            "CPATH".to_string(),
+            path_to_string(&self.termux_usr_dir.join("include")),
+        );
+        env.insert(
+            "LIBRARY_PATH".to_string(),
+            path_to_string(&self.termux_usr_dir.join("lib")),
+        );
         #[cfg(unix)]
         env.insert("LD_LIBRARY_PATH".to_string(), self.composed_ld_library_path());
         if let Some(ca_path) = self.ca_bundle_path() {
@@ -1132,6 +1236,9 @@ impl EngineConfig {
             "/bin/sh"
         };
         let prefix = shell_quote(&path_to_string(&self.prefix_dir));
+        let termux_usr = shell_quote(&path_to_string(&self.termux_usr_dir));
+        let usr_bin = shell_quote(&path_to_string(&self.termux_usr_dir.join("bin")));
+        let usr_lib = shell_quote(&path_to_string(&self.termux_usr_dir.join("lib")));
         let bin_dir = shell_quote(&path_to_string(&self.bin_dir));
         let home = shell_quote(&path_to_string(&self.home_dir));
         let xdg = shell_quote(&path_to_string(&self.xdg_config_home));
@@ -1233,24 +1340,71 @@ impl EngineConfig {
         };
 
         format!(
-            "export PREFIX={prefix}\n\
+            "export PREFIX={termux_usr}\n\
+             export TERMUX_PREFIX={termux_usr}\n\
+             export SINGULARITY_PREFIX={prefix}\n\
+             export SINGULARITY_NATIVE_LIB_DIR={native_lib}\n\
              export HOME={home}\n\
              export XDG_CONFIG_HOME={xdg}\n\
              export TMPDIR={tmp}\n\
-             export PATH={bin_dir}:\"${{PATH:-/system/bin:/system/xbin}}\"\n\
-             export LD_LIBRARY_PATH={native_lib}${{LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}}\n\
+             export PATH={usr_bin}:{bin_dir}:\"${{PATH:-/system/bin:/system/xbin}}\"\n\
+             export LD_LIBRARY_PATH={usr_lib}:{native_lib}${{LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}}\n\
+             export TERMINFO={termux_usr}/share/terminfo\n\
+             export PKG_CONFIG_PATH={usr_lib}/pkgconfig\n\
+             export CPATH={termux_usr}/include\n\
+             export LIBRARY_PATH={usr_lib}\n\
              {ca_export}\
              {cert_dir_export}\
+             if [ -f {termux_usr}/etc/tls/cert.pem ]; then\n\
+               export SSL_CERT_FILE={termux_usr}/etc/tls/cert.pem\n\
+               export CURL_CA_BUNDLE={termux_usr}/etc/tls/cert.pem\n\
+               export GIT_SSL_CAINFO={termux_usr}/etc/tls/cert.pem\n\
+             fi\n\
              {git_exec_export}\
+             if [ -d {termux_usr}/libexec/git-core ]; then\n\
+               export GIT_EXEC_PATH={termux_usr}/libexec/git-core\n\
+             fi\n\
              {python_export}\
+             if [ -x {usr_bin}/python ] && [ -z \"${{PYTHONPATH:-}}\" ]; then\n\
+               export PYTHONHOME={termux_usr}\n\
+             fi\n\
              {go_export}\
+             if [ -d {usr_lib}/go ]; then\n\
+               export GOROOT={usr_lib}/go\n\
+               export GOPATH={home}/go\n\
+             fi\n\
              export TERM='xterm-256color'\n\
+             export COLORTERM='truecolor'\n\
              export LANG='C.UTF-8'\n\
+             export PROMPT_DIRTRIM=2\n\
              if [ -r {runtime_env} ]; then\n\
                . {runtime_env}\n\
              fi\n\
+             alias ls='ls --color=auto'\n\
+             alias ll='ls -alFh --color=auto'\n\
+             alias la='ls -A --color=auto'\n\
+             alias grep='grep --color=auto'\n\
+             sudo() {{\n\
+               if [ $# -eq 0 ]; then\n\
+                 echo 'Termux native sandbox (no root required). Install packages with: pkg install <name>'\n\
+               else\n\
+                 \"$@\"\n\
+               fi\n\
+             }}\n\
              {npm_fn}\
-             {agy_fn}"
+             {agy_fn}\
+             if [ -n \"${{PS1:-}}\" ]; then\n\
+               PS1='\\[\\e[1;32m\\]\\w\\[\\e[0m\\] \\$ '\n\
+               if [ -z \"${{TERMUX_MOTD_SHOWN:-}}\" ]; then\n\
+                 export TERMUX_MOTD_SHOWN=1\n\
+                 printf '\\033[1;37mWelcome to Termux!\\033[0m\\n\\n'\n\
+                 printf '\\033[0;37mWorking with packages:\\033[0m\\n'\n\
+                 printf ' * Search:  \\033[1;36mpkg search <query>\\033[0m\\n'\n\
+                 printf ' * Install: \\033[1;36mpkg install <package>\\033[0m\\n'\n\
+                 printf ' * Upgrade: \\033[1;36mpkg upgrade\\033[0m\\n'\n\
+                 printf ' * List:    \\033[1;36mpkg list-installed\\033[0m\\n\\n'\n\
+               fi\n\
+             fi\n"
         )
     }
 }
@@ -1810,7 +1964,7 @@ mod tests {
     }
 
     #[test]
-    fn detects_extracted_compressed_agy_and_xz_ubuntu_tarball() {
+    fn detects_extracted_compressed_agy_and_termux_pkg_layout() {
         let base = std::env::temp_dir().join(format!(
             "codedroid-cfg-xz-agy-{}",
             generate_hex_token(6)
@@ -1818,13 +1972,12 @@ mod tests {
         let native = base.join("jni");
         let prefix = base.join("prefix");
         let agy_bin_dir = prefix.join("lib").join("agy-bin");
-        let tmp_dir = prefix.join("tmp");
         fs::create_dir_all(&native).unwrap();
         fs::create_dir_all(&agy_bin_dir).unwrap();
-        fs::create_dir_all(&tmp_dir).unwrap();
         fs::write(native.join("libxz.so"), b"fake-xz").unwrap();
+        fs::write(native.join("libpkg.so"), b"fake-pkg").unwrap();
+        fs::write(native.join("libcurl_bin.so"), b"fake-curl").unwrap();
         fs::write(agy_bin_dir.join("agy"), b"fake-extracted-agy").unwrap();
-        fs::write(tmp_dir.join("ubuntu-24.04-rootfs.tar.xz"), b"fake-xz-tar").unwrap();
 
         let (cfg, report) = EngineConfig::initialize(EnginePathsInput {
             native_lib_dir: native,
@@ -1840,9 +1993,11 @@ mod tests {
             AgyRuntimeMode::NativeBinary { ref binary_path } if binary_path.ends_with("agy")
         ));
         assert!(cfg.xz_binary().is_some());
-        assert!(cfg
-            .ubuntu_tarball_candidate()
-            .is_some_and(|p| p.ends_with("ubuntu-24.04-rootfs.tar.xz")));
+        assert!(cfg.pkg_binary().is_some());
+        assert!(cfg.curl_binary().is_some());
+        assert!(cfg.termux_usr_dir.join("bin").is_dir());
+        assert!(cfg.termux_usr_dir.join("lib").is_dir());
+        assert!(cfg.composed_path().contains("usr"));
 
         let _ = fs::remove_dir_all(&base);
     }

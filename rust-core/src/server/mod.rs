@@ -165,8 +165,7 @@ pub fn build_router(state: &AppState) -> Router {
         .route("/api/localhost/ports", get(list_localhost_ports))
         .route("/api/localhost/ports/:port/stop", post(stop_localhost_port))
         .route("/api/system/runtimes", get(get_system_runtimes))
-        .route("/api/ubuntu/status", get(get_ubuntu_status))
-        .route("/api/ubuntu/setup", post(trigger_ubuntu_setup))
+        .route("/api/termux/status", get(get_termux_status))
         .route("/api/app/check-update", get(handle_check_update))
         .route("/api/git/clone", post(handle_git_clone))
         .route("/proxy/localhost/:port", any(proxy_localhost_root))
@@ -829,34 +828,24 @@ async fn get_system_runtimes(State(state): State<AppState>) -> Json<Value> {
             "go": cfg.go_binary().is_some(),
             "go_stdlib": go_stdlib,
             "yaegi": cfg.yaegi_binary().is_some(),
-            "proot": cfg.proot_binary().is_some(),
-            "ubuntu": cfg.is_ubuntu_ready(),
+            "termux": true,
+            "pkg": cfg.pkg_binary().is_some(),
+            "curl": cfg.curl_binary().is_some(),
             "rg": cfg.native_lib_dir.join("librg.so").is_file() || cfg.bin_dir.join("rg").exists()
         }
     }))
 }
 
-async fn get_ubuntu_status(State(state): State<AppState>) -> Json<Value> {
-    let status = state.ubuntu.status().await;
-    Json(json!(status))
-}
-
-async fn trigger_ubuntu_setup(State(state): State<AppState>) -> Response {
-    match state.ubuntu.ensure_extracted().await {
-        Ok(status) => (StatusCode::OK, Json(json!(status))).into_response(),
-        Err(err) => {
-            let status = state.ubuntu.status().await;
-            (
-                StatusCode::CONFLICT,
-                Json(json!({
-                    "ok": false,
-                    "message": err.to_string(),
-                    "ubuntu": status
-                })),
-            )
-                .into_response()
-        }
-    }
+async fn get_termux_status(State(state): State<AppState>) -> Json<Value> {
+    let cfg = &state.config;
+    Json(json!({
+        "ready": true,
+        "pkg_available": cfg.pkg_binary().is_some(),
+        "curl_available": cfg.curl_binary().is_some(),
+        "prefix": cfg.termux_usr_dir.to_string_lossy(),
+        "installed_packages": cfg.count_installed_pkg_packages(),
+        "repo": "termux-main"
+    }))
 }
 
 async fn handle_check_update(Query(query): Query<UpdateCheckQuery>) -> Json<Value> {

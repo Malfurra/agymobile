@@ -12,11 +12,16 @@ crate-type = ["cdylib"]
 name = "xdgopen"
 path = "src/bin/xdgopen.rs"
 
+[[bin]]
+name = "pkg"
+path = "src/bin/pkg.rs"
+
 [dependencies]
 anyhow = "1.0"
 axum = { version = "0.7", features = ["ws", "multipart", "macros"] }
 base64 = "0.22"
 bytes = "1.7"
+flate2 = "1.0"
 futures-util = "0.3"
 hex = "0.4"
 jni = "0.21"

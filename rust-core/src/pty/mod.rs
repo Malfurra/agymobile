@@ -984,38 +984,27 @@ mod platform {
         session_id: &str,
         cwd: &Path,
         command: Option<&str>,
-        shell_mode: Option<&str>,
+        _shell_mode: Option<&str>,
     ) -> (std::process::Command, String) {
-        let prefer_ubuntu = !matches!(shell_mode, Some(m) if m.eq_ignore_ascii_case("host"));
-        if prefer_ubuntu {
-            if let Some(spec) = crate::ubuntu::build_ubuntu_proot_launch(config, cwd, command) {
-                let mut cmd = std::process::Command::new(&spec.program);
-                cmd.arg0(&spec.argv0)
-                    .args(&spec.args)
-                    .current_dir(cwd)
-                    .env("TERM", "xterm-256color")
-                    .env("COLORTERM", "truecolor")
-                    .env("CODEDROID_TERMINAL_ID", session_id);
-                for (k, v) in spec.env_overrides {
-                    cmd.env(k, v);
-                }
-                for k in spec.env_remove {
-                    cmd.env_remove(k);
-                }
-                return (cmd, "ubuntu-24.04".to_string());
-            }
-        }
-
         let (shell_bin, shell_argv0, shell_args) = resolve_unix_shell(config, command);
-        let shell_display = shell_bin.to_string_lossy().into_owned();
+        let shell_display = "termux-bash".to_string();
+        // When starting in the default workspace, launch via `$HOME/workspace` so the
+        // Termux bash prompt shows crisp `~/workspace $` instead of a 2-line sandbox path.
+        let home_ws = config.home_dir.join("workspace");
+        let launch_cwd = if cwd == config.default_workspace_dir && home_ws.exists() {
+            home_ws
+        } else {
+            cwd.to_path_buf()
+        };
         let mut cmd = std::process::Command::new(&shell_bin);
         cmd.arg0(&shell_argv0)
             .args(&shell_args)
-            .current_dir(cwd)
+            .current_dir(&launch_cwd)
             .env("TERM", "xterm-256color")
             .env("COLORTERM", "truecolor")
-            .env("SHELL", &shell_display)
+            .env("SHELL", shell_bin.to_string_lossy().as_ref())
             .env("ENV", &config.profile_path)
+            .env("PWD", &launch_cwd)
             .env("CODEDROID_TERMINAL_ID", session_id);
         for (k, v) in config.child_env() {
             cmd.env(k, v);

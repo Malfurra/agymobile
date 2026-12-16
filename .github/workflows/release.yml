@@ -103,7 +103,7 @@ jobs:
       - name: Run Rust core unit tests
         run: cargo test --workspace
 
-      - name: Cross-compile Rust core (libvscore.so & libxdgopen.so) for ARM64 & x86_64
+      - name: Cross-compile Rust core (libvscore.so, libxdgopen.so & libpkg.so) for ARM64 & x86_64
         run: |
           set -euo pipefail
           NDK_BIN="${ANDROID_HOME}/ndk/26.3.11579264/toolchains/llvm/prebuilt/linux-x86_64/bin"
@@ -116,15 +116,17 @@ jobs:
           export AR_x86_64_linux_android="${NDK_BIN}/llvm-ar"
           export RUSTFLAGS="-C link-arg=-Wl,--gc-sections -C link-arg=-Wl,--icf=all"
 
-          cargo build --release --target aarch64-linux-android -p vscore --lib --bin xdgopen
+          cargo build --release --target aarch64-linux-android -p vscore --lib --bin xdgopen --bin pkg
           mkdir -p android/app/src/main/jniLibs/arm64-v8a
           cp target/aarch64-linux-android/release/libvscore.so android/app/src/main/jniLibs/arm64-v8a/libvscore.so
           cp target/aarch64-linux-android/release/xdgopen android/app/src/main/jniLibs/arm64-v8a/libxdgopen.so
+          cp target/aarch64-linux-android/release/pkg android/app/src/main/jniLibs/arm64-v8a/libpkg.so
 
-          cargo build --release --target x86_64-linux-android -p vscore --lib --bin xdgopen
+          cargo build --release --target x86_64-linux-android -p vscore --lib --bin xdgopen --bin pkg
           mkdir -p android/app/src/bluestacks/jniLibs/x86_64
           cp target/x86_64-linux-android/release/libvscore.so android/app/src/bluestacks/jniLibs/x86_64/libvscore.so
           cp target/x86_64-linux-android/release/xdgopen android/app/src/bluestacks/jniLibs/x86_64/libxdgopen.so
+          cp target/x86_64-linux-android/release/pkg android/app/src/bluestacks/jniLibs/x86_64/libpkg.so
 
           # Free Rust target dir before Gradle packages large native APKs
           rm -rf target
@@ -306,7 +308,7 @@ jobs:
 
             ### Ringkasan
             - Tampilan **1:1 Antigravity 2.0 PC** lengkap dengan efek salju composer (`hide snow ×`), animasi `Thinking` shimmer, kartu checklist task 4-dot aktif, pemilih model + *Thinking effort*, dan panel *View Usage* cincin progres.
-            - **Terminal 1:1 Termux Mobile** dengan emulator ANSI/VT100 penuh, 2-baris tombol ekstra Termux (`ESC`, `TAB`, `CTRL`, `ALT`, panah, `HOME`/`END`/`PGUP`/`PGDN`), drawer sesi, dan **Ubuntu 24.04 LTS (Noble Numbat)** via `proot` (`apt update`, `apt install`, `bash`, seluruh perintah & tools Ubuntu 24.04 tanpa root).
+            - **Terminal 1:1 Termux Mobile + Native `pkg` Package Manager** (`pkg update`, `pkg install nano python nodejs-lts git vim htop clang`, `pkg search`, `pkg upgrade`, `pkg uninstall`, `apt`, `curl`, `bash`, `busybox`) tanpa root dan tanpa Ubuntu/PRoot — super ringan & instan.
             - **In-App Auto-Updater dengan Progress & Kecepatan Jaringan Live** (`0–100%`, `MB/s`, ukuran terunduh, ETA, tombol batal/minimize, dan pemasangan langsung via Android `PackageInstaller`).
             - **Device Files, Installed Apps Explorer & Universal `@` Path Tagging**: jelajahi seluruh penyimpanan internal (`/storage/emulated/0`), `/storage`, berkas sistem terbaca (`/system`, `/etc`, `/proc`), semua aplikasi terpasang (`QUERY_ALL_PACKAGES`) lengkap dengan metadata, izin, dan jalur APK, lalu `@` tag langsung ke prompt.
             - Shell **Java Murni Android SDK** yang ringan, **Localhost Live Preview**, editor & diff berkas, serta kloning Git.

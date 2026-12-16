@@ -6,7 +6,6 @@ pub mod fs_provider;
 pub mod proxy;
 pub mod pty;
 pub mod server;
-pub mod ubuntu;
 
 use crate::{
     agent_runner::AgentRunner,
@@ -15,7 +14,6 @@ use crate::{
     exthost::ExtHostManager,
     fs_provider::{watcher::FsWatcher, FsProvider},
     pty::PtyManager,
-    ubuntu::UbuntuManager,
 };
 use anyhow::{anyhow, Context, Result};
 use jni::{
@@ -49,7 +47,6 @@ pub struct AppState {
     pub watcher: Arc<FsWatcher>,
     pub pty: Arc<PtyManager>,
     pub exthost: Arc<ExtHostManager>,
-    pub ubuntu: Arc<UbuntuManager>,
 }
 
 pub struct EngineHandle {
@@ -137,7 +134,6 @@ pub fn start_core_engine(paths: EnginePathsInput) -> Result<EngineStartPayload> 
     let fs_provider = Arc::new(FsProvider::new(Arc::clone(&config)));
     let pty_manager = Arc::new(PtyManager::new(Arc::clone(&config)));
     let exthost_manager = ExtHostManager::new(Arc::clone(&config))?;
-    let ubuntu_manager = Arc::new(UbuntuManager::new(Arc::clone(&config)));
 
     let (port, state, server_task, proxy_task) = runtime.block_on(async {
         let (proxy_port, proxy_task) = proxy::spawn_connect_proxy(
@@ -156,7 +152,6 @@ pub fn start_core_engine(paths: EnginePathsInput) -> Result<EngineStartPayload> 
             watcher,
             pty: pty_manager,
             exthost: exthost_manager,
-            ubuntu: Arc::clone(&ubuntu_manager),
         };
 
         let bind_addr = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0);
@@ -167,7 +162,6 @@ pub fn start_core_engine(paths: EnginePathsInput) -> Result<EngineStartPayload> 
         config.set_bound_port(port)?;
 
         auth.spawn_refresh_loop(shutdown_tx.subscribe());
-        ubuntu_manager.spawn_auto_bootstrap(shutdown_tx.subscribe());
 
         let router = server::build_router(&state);
         let server_task = tokio::spawn(async move {

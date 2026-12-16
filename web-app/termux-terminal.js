@@ -1,4 +1,4 @@
-/* Singularity 1:1 Termux Mobile Terminal Emulator + Ubuntu 24.04 LTS PRoot Client
+/* Singularity 1:1 Termux Mobile Terminal Emulator (Native Termux + pkg)
  * Zero external CDN dependencies — full VT100 / xterm-256color / TrueColor Canvas renderer,
  * alternate screen buffer (nano/vim/htop/less), Termux 2-row Extra Keys bar, and Session Drawer.
  */
@@ -559,7 +559,7 @@
       this.modCtrl = false;
       this.modAlt = false;
       this.drawerOpen = false;
-      this.ubuntuStatus = null;
+      this.termuxStatus = null;
       this.rafId = null;
       this.dirty = true;
       this.cellW = 8;
@@ -578,16 +578,16 @@
           '<aside class="tmx-drawer" id="tmx-drawer" aria-label="Termux Sessions">' +
             '<div class="tmx-drawer-head">' +
               '<div class="tmx-drawer-brand">' +
-                '<span class="tmx-drawer-title">Singularity Termux</span>' +
-                '<span class="tmx-drawer-distro" id="tmx-distro-badge">Ubuntu 24.04 LTS</span>' +
+                '<span class="tmx-drawer-title">Termux</span>' +
+                '<span class="tmx-drawer-distro" id="tmx-distro-badge">pkg · termux-main</span>' +
               '</div>' +
               '<button type="button" class="tmx-drawer-icon" id="tmx-drawer-close" aria-label="Close">&#x2715;</button>' +
             '</div>' +
             '<div class="tmx-session-list" id="tmx-session-list"></div>' +
             '<div class="tmx-drawer-tools">' +
-              '<button type="button" class="tmx-drawer-tool-btn" id="tmx-act-devtools">Install Ubuntu Dev Tools (apt)</button>' +
+              '<button type="button" class="tmx-drawer-tool-btn" id="tmx-act-devtools">pkg update &amp;&amp; pkg upgrade</button>' +
               '<div class="tmx-drawer-tool-row">' +
-                '<button type="button" class="tmx-drawer-tool-btn" id="tmx-act-host">+ Host Bash</button>' +
+                '<button type="button" class="tmx-drawer-tool-btn" id="tmx-act-host">pkg list-installed</button>' +
                 '<button type="button" class="tmx-drawer-tool-btn" id="tmx-act-copy">Copy All</button>' +
               '</div>' +
               '<div class="tmx-drawer-tool-row">' +
@@ -603,10 +603,10 @@
           '</aside>' +
           '<div class="tmx-micro-bar">' +
             '<button type="button" class="tmx-micro-btn" id="tmx-btn-drawer" title="Sessions">&#x2630;</button>' +
-            '<span class="tmx-micro-title" id="tmx-micro-title">Ubuntu 24.04 LTS · Session 1</span>' +
+            '<span class="tmx-micro-title" id="tmx-micro-title">Termux · Session 1</span>' +
             '<button type="button" class="tmx-micro-pill" id="tmx-btn-paste" title="Paste clipboard">Paste</button>' +
             '<button type="button" class="tmx-micro-pill" id="tmx-btn-ctrlc" title="Send SIGINT">^C</button>' +
-            '<button type="button" class="tmx-micro-btn" id="tmx-btn-new-top" title="New Ubuntu Session">+</button>' +
+            '<button type="button" class="tmx-micro-btn" id="tmx-btn-new-top" title="New Termux Session">+</button>' +
           '</div>' +
           '<div class="tmx-port-banner is-hidden" id="tmx-port-banner">' +
             '<span id="tmx-port-msg">Server detected on localhost</span>' +
@@ -717,15 +717,15 @@
       this.el.btnDrawer.addEventListener('click', () => this.setDrawerOpen(!this.drawerOpen));
       this.el.drawerClose.addEventListener('click', () => this.setDrawerOpen(false));
       this.el.drawerScrim.addEventListener('click', () => this.setDrawerOpen(false));
-      this.el.btnNewTop.addEventListener('click', () => this.createSession('ubuntu'));
-      this.el.btnNew.addEventListener('click', () => { this.setDrawerOpen(false); this.createSession('ubuntu'); });
-      this.el.actHost.addEventListener('click', () => { this.setDrawerOpen(false); this.createSession('host'); });
+      this.el.btnNewTop.addEventListener('click', () => this.createSession('termux'));
+      this.el.btnNew.addEventListener('click', () => { this.setDrawerOpen(false); this.createSession('termux'); });
+      this.el.actHost.addEventListener('click', () => { this.setDrawerOpen(false); this.sendCommand('pkg list-installed'); });
       this.el.btnKbd.addEventListener('click', () => { this.setDrawerOpen(false); this.focusInput(); });
       this.el.btnCtrlC.addEventListener('click', () => this.sendSigint());
       this.el.btnPaste.addEventListener('click', () => this.pasteClipboard());
       this.el.actDevtools.addEventListener('click', () => {
         this.setDrawerOpen(false);
-        this.sendCommand('ubuntu-devtools');
+        this.sendCommand('pkg update && pkg upgrade -y');
       });
       this.el.actCopy.addEventListener('click', () => {
         this.setDrawerOpen(false);
@@ -920,27 +920,28 @@
 
     async ensureReadyAndOpen() {
       this.measureAndResize();
-      await this._refreshUbuntuStatus();
+      await this._refreshTermuxStatus();
       if (this.sessions.length === 0) {
-        await this.createSession('ubuntu');
+        await this.createSession('termux');
       } else {
         this.schedulePaint();
       }
     }
 
-    async _refreshUbuntuStatus() {
+    async _refreshTermuxStatus() {
       try {
-        const resp = await this.apiFetch('/api/ubuntu/status', { method: 'GET' });
+        const resp = await this.apiFetch('/api/termux/status', { method: 'GET' });
         if (resp.ok) {
-          this.ubuntuStatus = await resp.json();
+          this.termuxStatus = await resp.json();
           if (this.el.distroBadge) {
-            this.el.distroBadge.textContent = this.ubuntuStatus.ready
-              ? 'Ubuntu 24.04 LTS'
-              : (this.ubuntuStatus.state === 'extracting' ? 'Unpacking Ubuntu…' : 'Host Bash');
+            const count = Number(this.termuxStatus.installed_packages || 0);
+            this.el.distroBadge.textContent = count > 0
+              ? ('pkg · ' + count + ' installed')
+              : 'pkg · termux-main';
           }
         }
       } catch (_) {}
-      return this.ubuntuStatus;
+      return this.termuxStatus;
     }
 
     async createSession(shellMode) {
@@ -952,8 +953,8 @@
         id: localId,
         remoteId: null,
         label: 'Session ' + idx,
-        shellMode: shellMode || 'ubuntu',
-        shellLabel: shellMode === 'host' ? 'Host Bash' : 'Ubuntu 24.04 LTS',
+        shellMode: shellMode || 'termux',
+        shellLabel: 'Termux',
         title: '',
         screen,
         ws: null,
@@ -976,38 +977,6 @@
       this._renderSessionList();
       this.schedulePaint();
 
-      // If Ubuntu rootfs is still staging or unpacking on first launch, wait & trigger setup
-      // cleanly so Terminal always lands inside Ubuntu 24.04 LTS (`sudo apt`, `ls`, etc.).
-      if (sess.shellMode !== 'host') {
-        let st = await this._refreshUbuntuStatus();
-        if (st && !st.ready && st.proot_available) {
-          if (!st.tarball_present && st.state !== 'extracting') {
-            screen.write('\x1b[1;36m[*] Staging Ubuntu 24.04 LTS (Noble Numbat) archive...\x1b[0m\r\n');
-            this.schedulePaint();
-            for (let attempt = 0; attempt < 24; attempt++) {
-              await new Promise((r) => window.setTimeout(r, 600));
-              st = await this._refreshUbuntuStatus();
-              if (!st || st.ready || st.tarball_present || st.state === 'extracting') break;
-            }
-          }
-          if (st && !st.ready && (st.tarball_present || st.state === 'extracting' || st.state === 'pending')) {
-            screen.write('\x1b[1;36m[*] Extracting Ubuntu 24.04 LTS rootfs (first run only, ~10s)...\x1b[0m\r\n');
-            this.schedulePaint();
-            try {
-              const setupResp = await this.apiFetch('/api/ubuntu/setup', { method: 'POST' });
-              const setupData = await setupResp.json().catch(() => ({}));
-              st = await this._refreshUbuntuStatus();
-              if (st && st.ready) {
-                screen.write('\x1b[1;32m[OK] Ubuntu 24.04 LTS ready!\x1b[0m\r\n\r\n');
-              } else if (setupData && (setupData.error || setupData.message)) {
-                screen.write('\x1b[1;33m[Note] ' + String(setupData.error || setupData.message) + '\x1b[0m\r\n');
-              }
-              this.schedulePaint();
-            } catch (_) {}
-          }
-        }
-      }
-
       const sid = 'term-' + Date.now().toString(36) + Math.random().toString(36).slice(2, 5);
       try {
         const resp = await this.apiFetch('/api/pty/sessions', {
@@ -1029,9 +998,8 @@
           return sess;
         }
         sess.remoteId = info.session_id || sid;
-        sess.shellLabel = info.shell === 'ubuntu-24.04' ? 'Ubuntu 24.04 LTS' : 'Host Bash';
+        sess.shellLabel = 'Termux';
         this._updateHeader();
-        if (this.el.distroBadge) this.el.distroBadge.textContent = sess.shellLabel;
 
         const ws = new WebSocket(this.buildWsUrl('/ws/pty/' + encodeURIComponent(sess.remoteId), { replay: 'true' }));
         ws.binaryType = 'arraybuffer';
@@ -1092,7 +1060,7 @@
         try { await this.apiFetch('/api/pty/sessions/' + encodeURIComponent(sess.remoteId), { method: 'DELETE' }); } catch (_) {}
       }
       if (this.sessions.length === 0) {
-        await this.createSession('ubuntu');
+        await this.createSession('termux');
       } else {
         this.activeSessionId = this.sessions[Math.max(0, idx - 1)].id;
         this._updateHeader();

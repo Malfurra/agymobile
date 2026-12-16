@@ -39,7 +39,7 @@
         <button type="button" class="agy-nav-row" data-open-aux="terminal">
           <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><polyline points="4 17 10 11 4 5"/><line x1="12" y1="19" x2="20" y2="19"/></svg>
           <span>Terminal</span>
-          <span class="agy-nav-meta">Ubuntu 24.04</span>
+          <span class="agy-nav-meta">Termux · pkg</span>
         </button>
         <button type="button" class="agy-nav-row" data-open-aux="preview">
           <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M3 12h18"/><path d="M12 3a14 14 0 0 1 3.6 9 14 14 0 0 1-3.6 9 14 14 0 0 1-3.6-9 14 14 0 0 1 3.6-9z"/></svg>
@@ -122,7 +122,7 @@
             <span class="agy-live-dot"></span>
             <span id="agy-live-port-text">:3000</span>
           </button>
-          <button type="button" class="agy-icon-btn" id="agy-btn-terminal-top" title="Open Ubuntu 24.04 Terminal" aria-label="Open Terminal">
+          <button type="button" class="agy-icon-btn" id="agy-btn-terminal-top" title="Open Termux Terminal (pkg)" aria-label="Open Terminal">
             <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><polyline points="4 17 10 11 4 5"/><line x1="12" y1="19" x2="20" y2="19"/></svg>
           </button>
           <button type="button" class="agy-icon-btn" id="agy-btn-aux" title="Open Preview / Files / Terminal / Run" aria-label="Open Side Panel">
@@ -261,7 +261,7 @@
       </div>
     </main>
 
-    <!-- Right Auxiliary Pane (Preview / Files / 1:1 Termux Ubuntu 24.04 Terminal / Run) -->
+    <!-- Right Auxiliary Pane (Preview / Files / 1:1 Termux Mobile Terminal / Run) -->
     <aside id="agy-aux" class="agy-aux" aria-label="Workspace Tools">
       <div class="agy-aux-head">
         <div class="agy-aux-tabs" role="tablist">
@@ -432,7 +432,7 @@
         </div>
       </section>
 
-      <!-- TAB 3: 1:1 Termux Mobile + Ubuntu 24.04 LTS Terminal -->
+      <!-- TAB 3: 1:1 Termux Mobile Terminal (Native pkg) -->
       <section class="agy-aux-pane agy-pane-termux is-hidden" id="agy-pane-terminal">
         <div id="agy-termux-mount" class="agy-termux-mount"></div>
       </section>
@@ -458,7 +458,7 @@
           </div>
         </div>
         <div class="agy-stepbar is-hidden" id="agy-run-stepbar"></div>
-        <pre class="agy-term-output" id="agy-run-console">Pilih file HTML, Node/TS, Python 3, Go, Bash, atau custom command Ubuntu 24.04 lalu tekan Run.</pre>
+        <pre class="agy-term-output" id="agy-run-console">Pilih file HTML, Node/TS, Python 3, Go, Bash, atau custom command Termux lalu tekan Run.</pre>
         <form class="agy-term-input-row" id="agy-run-stdin-form">
           <input type="text" id="agy-run-stdin" class="agy-term-input" placeholder="Stdin / debugger command…" autocomplete="off" />
           <button type="submit" class="agy-mini-btn">Send</button>
