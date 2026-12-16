@@ -786,28 +786,41 @@ body {
   white-space: nowrap;
 }
 
-/* Toast */
+/* Toast — clean floating notification pill (never cramped into narrow 50vw box) */
 .agy-toast {
   position: fixed;
-  top: 52px;
-  left: 50%;
-  transform: translateX(-50%);
-  z-index: 90;
+  left: 14px;
+  right: 14px;
+  bottom: calc(96px + env(safe-area-inset-bottom, 0px));
+  top: auto;
+  margin: 0 auto;
+  width: fit-content;
+  min-width: min(260px, calc(100vw - 28px));
   max-width: min(440px, calc(100vw - 28px));
-  padding: 8px 13px;
-  border-radius: 10px;
-  background: #1a1a20;
-  border: 1px solid var(--agy-border-strong);
-  color: #f1f1f4;
-  font-size: 12.5px;
+  z-index: 140;
+  padding: 11px 14px;
+  border-radius: 12px;
+  background: #1c1c22;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  color: #f3f3f6;
+  font-size: 13px;
+  line-height: 1.42;
   display: flex;
   align-items: center;
-  gap: 10px;
-  box-shadow: 0 12px 30px rgba(0, 0, 0, 0.55);
+  justify-content: space-between;
+  gap: 12px;
+  box-shadow: 0 14px 36px rgba(0, 0, 0, 0.72);
+}
+
+#agy-toast-text {
+  flex: 1;
+  min-width: 0;
+  word-break: break-word;
 }
 
 .agy-toast.is-error {
   border-color: rgba(239, 68, 68, 0.45);
+  background: #231618;
   color: #fca5a5;
 }
 
@@ -815,9 +828,21 @@ body {
   border: 0;
   background: transparent;
   color: var(--agy-fg-muted);
-  font-size: 16px;
+  font-size: 18px;
   line-height: 1;
+  width: 24px;
+  height: 24px;
+  border-radius: 6px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
   cursor: pointer;
+}
+
+.agy-toast-close:hover {
+  background: rgba(255, 255, 255, 0.08);
+  color: #ffffff;
 }
 
 /* Lock Screen */
@@ -848,6 +873,45 @@ body {
 .agy-lock-logo svg {
   width: 60px;
   height: 60px;
+}
+
+.agy-lock-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 11px;
+  border-radius: 999px;
+  background: rgba(66, 133, 244, 0.14);
+  border: 1px solid rgba(66, 133, 244, 0.28);
+  color: #8ab4f8;
+  font-size: 11.5px;
+  font-weight: 600;
+  letter-spacing: 0.01em;
+  margin-bottom: 12px;
+}
+
+.agy-lock-pending {
+  width: 100%;
+  margin-bottom: 14px;
+  padding: 11px 14px;
+  border-radius: 11px;
+  background: #111116;
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+}
+
+.agy-lock-pending-sub {
+  font-size: 11.5px;
+  color: var(--agy-fg-muted);
+}
+
+.agy-lock-foot {
+  margin-top: 16px;
+  font-size: 11.5px;
+  color: var(--agy-fg-subtle);
 }
 
 .agy-lock-card h1 {
@@ -1050,6 +1114,13 @@ body {
   background-clip: text;
   -webkit-text-fill-color: transparent;
   animation: agy-shimmer-sweep 3.8s cubic-bezier(0.37, 0, 0.63, 1) infinite;
+}
+
+.agy-live-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  line-height: 1.4;
 }
 
 /* 1:1 Calm Animated 2x2 4-Dot Matrix Spinner */
@@ -1666,15 +1737,26 @@ body {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 8px;
+  width: 100%;
+  min-width: 0;
+  gap: 6px;
   padding-top: 2px;
 }
 
-.agy-composer-left,
-.agy-composer-right {
+.agy-composer-left {
   display: flex;
   align-items: center;
   gap: 4px;
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+}
+
+.agy-composer-right {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex: 0 0 auto;
   min-width: 0;
 }
 
@@ -1701,7 +1783,8 @@ body {
 
 .agy-model-pill {
   height: 28px;
-  max-width: 224px;
+  flex: 0 1 auto;
+  max-width: 100%;
   padding: 0 8px;
   border: 0;
   border-radius: 999px;
@@ -1715,6 +1798,7 @@ body {
   gap: 5px;
   cursor: pointer;
   min-width: 0;
+  overflow: hidden;
 }
 
 .agy-model-pill:hover {
@@ -1874,8 +1958,8 @@ body {
 
 .agy-pop-item {
   width: 100%;
-  min-height: 30px;
-  padding: 4px 8px;
+  min-height: 28px;
+  padding: 3px 8px;
   border: 0;
   border-radius: 7px;
   background: transparent;
@@ -2592,11 +2676,21 @@ body {
   font-weight: 700;
 }
 
+.agy-prev-chrome {
+  display: flex;
+  flex-direction: column;
+  flex-shrink: 0;
+}
+
+#agy-pane-preview.is-launcher .agy-prev-chrome {
+  display: none;
+}
+
 .agy-prev-stage {
   flex: 1;
   min-height: 0;
   position: relative;
-  background: #0a0a0d;
+  background: var(--agy-canvas);
   overflow: hidden;
 }
 
@@ -2605,9 +2699,9 @@ body {
   display: flex;
   flex-direction: column;
   align-items: center;
-  justify-content: center;
-  text-align: center;
-  padding: 24px;
+  justify-content: flex-start;
+  overflow-y: auto;
+  padding: 26px 18px 24px;
   color: var(--agy-fg-muted);
 }
 
@@ -3123,7 +3217,7 @@ body {
   }
 }
 
-/* Narrow Mobile Popover Compact Alignment (Never Towers Over Topbar!) */
+/* Narrow Mobile Popover Compact Alignment & Composer Breathing Room */
 @media (max-width: 640px) {
   .agy-popover-host {
     left: 0;
@@ -3137,19 +3231,41 @@ body {
   }
 
   .agy-popover {
-    width: min(252px, calc(100vw - 24px));
-    max-height: min(44vh, 300px);
+    width: min(260px, calc(100vw - 24px));
+    max-height: min(60vh, 428px);
   }
 
   .agy-subpopover {
-    width: min(244px, calc(100vw - 24px));
-    max-height: min(44vh, 300px);
+    width: min(248px, calc(100vw - 24px));
+    max-height: min(56vh, 380px);
+  }
+
+  .agy-composer-box {
+    padding: 11px 11px 9px 12px;
   }
 
   .agy-model-pill {
-    max-width: 178px;
     font-size: 11.5px;
-    height: 26px;
+    height: 28px;
+    padding: 0 7px;
+  }
+
+  .agy-mode-pill {
+    width: 30px;
+    height: 30px;
+    padding: 0;
+    justify-content: center;
+    border-radius: 999px;
+  }
+
+  .agy-mode-pill #agy-mode-label,
+  .agy-mode-pill .agy-chev {
+    display: none;
+  }
+
+  .agy-send-btn {
+    width: 30px;
+    height: 30px;
   }
 
   .agy-runtime-grid {
@@ -3198,31 +3314,40 @@ body {
   color: #ffffff;
 }
 
-/* 1:1 Right Pane Quick Launcher (Screenshot 1) */
+/* 1:1 Right Pane Quick Launcher + Background Tasks (Screenshot 1) */
 .agy-launcher {
   width: 100%;
-  max-width: 340px;
+  max-width: 380px;
   display: flex;
   flex-direction: column;
   gap: 14px;
-  padding: 20px 14px;
+  padding: 2px 2px 18px;
   text-align: left;
 }
 
+.agy-launcher-search-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
 .agy-launcher-search {
+  flex: 1;
+  min-width: 0;
   display: flex;
   align-items: center;
   gap: 8px;
-  height: 36px;
-  padding: 0 12px;
+  height: 38px;
+  padding: 0 13px;
   border-radius: 999px;
-  border: 1px solid rgba(91, 140, 255, 0.45);
-  background: #0b0b0e;
+  border: 1px solid rgba(78, 132, 245, 0.52);
+  background: #08080b;
   color: #7c7c88;
 }
 
 .agy-launcher-search:focus-within {
   border-color: #3b82f6;
+  box-shadow: 0 0 0 1px rgba(59, 130, 246, 0.25);
 }
 
 .agy-launcher-search input {
@@ -3233,7 +3358,7 @@ body {
   background: transparent;
   color: #f1f1f4;
   font-family: var(--agy-font);
-  font-size: 12.5px;
+  font-size: 13px;
 }
 
 .agy-launcher-search input::placeholder {
@@ -3248,7 +3373,7 @@ body {
 
 .agy-launcher-item {
   width: 100%;
-  height: 34px;
+  height: 36px;
   padding: 0 10px;
   border: 0;
   border-radius: 8px;
@@ -3258,9 +3383,14 @@ body {
   font-size: 13px;
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: 11px;
   cursor: pointer;
   text-align: left;
+}
+
+.agy-launcher-item svg {
+  color: #8c8c98;
+  flex-shrink: 0;
 }
 
 .agy-launcher-item:hover {
@@ -3271,6 +3401,112 @@ body {
 .agy-launcher-chev {
   margin-left: auto;
   color: #6c6c78;
+  font-size: 15px;
+}
+
+.agy-bg-tasks {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-top: 8px;
+  padding-top: 4px;
+}
+
+.agy-bg-tasks-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 0 10px 2px;
+  font-size: 12px;
+  font-weight: 500;
+  color: #848490;
+}
+
+.agy-bg-tasks-count {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 18px;
+  height: 17px;
+  padding: 0 5px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.08);
+  color: #b4b4c0;
+  font-size: 10.5px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+.agy-bg-tasks-list {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.agy-bg-task-item {
+  width: 100%;
+  min-height: 32px;
+  padding: 5px 10px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: #b8b8c4;
+  font-family: var(--agy-font);
+  font-size: 12.5px;
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.agy-bg-task-item:hover {
+  background: rgba(255, 255, 255, 0.06);
+  color: #ffffff;
+}
+
+.agy-bg-task-item svg {
+  color: #7c7c88;
+  flex-shrink: 0;
+}
+
+.agy-bg-task-title {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.agy-bg-task-badge {
+  font-family: var(--agy-mono);
+  font-size: 10.5px;
+  color: #7c7c88;
+  flex-shrink: 0;
+}
+
+.agy-bg-task-empty {
+  padding: 4px 10px;
+  font-size: 12px;
+  color: #5e5e6a;
+}
+
+.agy-bg-tasks-all {
+  align-self: flex-start;
+  margin-left: 6px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: #7c7c88;
+  font-family: var(--agy-font);
+  font-size: 12px;
+  padding: 4px 6px;
+  cursor: pointer;
+}
+
+.agy-bg-tasks-all:hover {
+  background: rgba(255, 255, 255, 0.05);
+  color: #e4e4ec;
 }
 
 /* 1:1 Antigravity 2.0 PC Full Settings Modal (Screenshots 2-10) */

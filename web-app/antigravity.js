@@ -128,37 +128,44 @@
     if (lower.includes('orchestrat')) {
       return '<span style="display:inline-block;width:13px;height:13px"></span>';
     }
-    // 1:1 Antigravity 2.0 4-color Google Gemini sparkle (Blue, Red, Yellow, Green radial blends)
+    // 1:1 Antigravity 2.0 / Screenshot 2 exact 4-color Google Gemini sparkle:
+    // Top = Red, Left = Yellow, Bottom = Green, Right & Center Core = Dominant Vibrant Google Blue.
     const uid = ++svgIconCounter;
-    const starPath = 'M12 1.8C13.1 7.6 16.4 10.9 22.2 12C16.4 13.1 13.1 16.4 12 22.2C10.9 16.4 7.6 13.1 1.8 12C7.6 10.9 10.9 7.6 12 1.8Z';
+    const starPath = 'M12 1.5C13.15 7.45 16.55 10.85 22.5 12C16.55 13.15 13.15 16.55 12 22.5C10.85 16.55 7.45 13.15 1.5 12C7.45 10.85 10.85 7.45 12 1.5Z';
     return (
-      '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" aria-hidden="true">' +
+      '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" aria-hidden="true">' +
         '<defs>' +
-          '<radialGradient id="gmb-' + uid + '" cx="30%" cy="22%" r="72%">' +
+          '<radialGradient id="gmb-' + uid + '" cx="68%" cy="50%" r="64%">' +
             '<stop offset="0%" stop-color="#4285F4"/>' +
-            '<stop offset="62%" stop-color="#3B82F6"/>' +
-            '<stop offset="100%" stop-color="#2563EB" stop-opacity="0.85"/>' +
+            '<stop offset="65%" stop-color="#3B82F6"/>' +
+            '<stop offset="100%" stop-color="#2563EB"/>' +
           '</radialGradient>' +
-          '<radialGradient id="gmr-' + uid + '" cx="78%" cy="28%" r="58%">' +
+          '<radialGradient id="gmr-' + uid + '" cx="50%" cy="6%" r="44%">' +
             '<stop offset="0%" stop-color="#EA4335"/>' +
-            '<stop offset="60%" stop-color="#F26B5B" stop-opacity="0.72"/>' +
+            '<stop offset="52%" stop-color="#EF4444" stop-opacity="0.88"/>' +
             '<stop offset="100%" stop-color="#EA4335" stop-opacity="0"/>' +
           '</radialGradient>' +
-          '<radialGradient id="gmy-' + uid + '" cx="72%" cy="80%" r="56%">' +
+          '<radialGradient id="gmy-' + uid + '" cx="6%" cy="50%" r="42%">' +
             '<stop offset="0%" stop-color="#FBBC04"/>' +
-            '<stop offset="58%" stop-color="#FCD34D" stop-opacity="0.7"/>' +
+            '<stop offset="50%" stop-color="#FACC15" stop-opacity="0.88"/>' +
             '<stop offset="100%" stop-color="#FBBC04" stop-opacity="0"/>' +
           '</radialGradient>' +
-          '<radialGradient id="gmg-' + uid + '" cx="24%" cy="76%" r="58%">' +
+          '<radialGradient id="gmg-' + uid + '" cx="50%" cy="94%" r="40%">' +
             '<stop offset="0%" stop-color="#34A853"/>' +
-            '<stop offset="58%" stop-color="#4ADE80" stop-opacity="0.68"/>' +
+            '<stop offset="48%" stop-color="#22C55E" stop-opacity="0.85"/>' +
             '<stop offset="100%" stop-color="#34A853" stop-opacity="0"/>' +
+          '</radialGradient>' +
+          '<radialGradient id="gmc-' + uid + '" cx="76%" cy="50%" r="46%">' +
+            '<stop offset="0%" stop-color="#4285F4"/>' +
+            '<stop offset="58%" stop-color="#3B82F6" stop-opacity="0.74"/>' +
+            '<stop offset="100%" stop-color="#3B82F6" stop-opacity="0"/>' +
           '</radialGradient>' +
         '</defs>' +
         '<path d="' + starPath + '" fill="url(#gmb-' + uid + ')"/>' +
         '<path d="' + starPath + '" fill="url(#gmr-' + uid + ')"/>' +
         '<path d="' + starPath + '" fill="url(#gmy-' + uid + ')"/>' +
         '<path d="' + starPath + '" fill="url(#gmg-' + uid + ')"/>' +
+        '<path d="' + starPath + '" fill="url(#gmc-' + uid + ')"/>' +
       '</svg>'
     );
   }
@@ -318,6 +325,8 @@
     previewMode: 'direct', // 'direct' | 'proxy'
     previewDesktop: false,
     previewConsoleOpen: false,
+    previewShowChrome: false,
+    bgTasksExpanded: false,
     previewLogs: [],
     previewTarget: null, // { kind: 'port'|'html', port?, path?, relPath?, url }
     // Files & Editor state
@@ -484,6 +493,24 @@
     const m = Math.floor(n / 60);
     const s = Math.ceil(n % 60);
     return '~' + m + 'm ' + (s > 0 ? (s + 's') : '');
+  }
+
+  function formatElapsedDuration(ms, allowZero) {
+    const n = Number(ms);
+    if (!Number.isFinite(n) || n < 0) return allowZero ? '0s' : '';
+    const totalSecs = Math.floor(n / 1000);
+    if (totalSecs < 60) {
+      if (totalSecs <= 0) return allowZero ? '0s' : '1s';
+      return totalSecs + 's';
+    }
+    const totalMins = Math.floor(totalSecs / 60);
+    const remSecs = totalSecs % 60;
+    if (totalMins < 60) {
+      return (totalMins < 10 && remSecs > 0) ? (totalMins + 'm ' + remSecs + 's') : (totalMins + 'm');
+    }
+    const hrs = Math.floor(totalMins / 60);
+    const remMins = totalMins % 60;
+    return remMins > 0 ? (hrs + 'h ' + remMins + 'm') : (hrs + 'h');
   }
 
   function stripAnsiLite(str) {
@@ -955,6 +982,7 @@
 
     els.lockScreen = id('agy-lock-screen');
     els.lockLogo = id('agy-lock-logo');
+    els.lockPending = id('agy-lock-pending');
     els.lockError = id('agy-lock-error');
     els.btnLogin = id('agy-btn-login');
     els.btnLoginText = id('agy-btn-login-text');
@@ -993,9 +1021,11 @@
     els.paneRun = id('agy-pane-run');
     els.termuxMount = id('agy-termux-mount');
 
+    els.prevChrome = id('agy-prev-chrome');
     els.prevPortsList = id('agy-prev-ports-list');
     els.prevScanBtn = id('agy-prev-scan-btn');
     els.prevUrlForm = id('agy-prev-url-form');
+    els.prevBackLauncher = id('agy-prev-back-launcher');
     els.prevReload = id('agy-prev-reload');
     els.prevUrlInput = id('agy-prev-url-input');
     els.prevModeDirect = id('agy-prev-mode-direct');
@@ -1007,8 +1037,13 @@
     els.prevEmpty = id('agy-prev-empty');
     els.launcherForm = id('agy-launcher-form');
     els.launcherInput = id('agy-launcher-input');
+    els.launcherMore = id('agy-launcher-more');
     els.launcherList = id('agy-launcher-list');
     els.prevQuickFiles = id('agy-prev-quick-files');
+    els.bgTasks = id('agy-bg-tasks');
+    els.bgTasksCount = id('agy-bg-tasks-count');
+    els.bgTasksList = id('agy-bg-tasks-list');
+    els.bgTasksAll = id('agy-bg-tasks-all');
     els.prevIframe = id('agy-prev-iframe');
     els.prevConsole = id('agy-prev-console');
     els.prevConsoleBody = id('agy-prev-console-body');
@@ -1209,6 +1244,8 @@
     syncScrim();
     if (state.auxOpen) {
       if (state.auxTab === 'preview') {
+        syncPreviewLauncherMode();
+        renderBackgroundTasks();
         scanLocalhostPorts();
         refreshQuickHtmlFiles();
       } else if (state.auxTab === 'files') {
@@ -1235,6 +1272,8 @@
 
     if (state.auxOpen) {
       if (valid === 'preview') {
+        syncPreviewLauncherMode();
+        renderBackgroundTasks();
         scanLocalhostPorts();
         refreshQuickHtmlFiles();
       } else if (valid === 'files') {
@@ -1527,13 +1566,17 @@
       els.lockError.classList.add('is-hidden');
     }
 
+    if (els.lockPending) {
+      els.lockPending.classList.toggle('is-hidden', authed || !state.loginPending);
+    }
+
     els.btnLogin.disabled = state.authLoading;
     els.btnLoginText.textContent = state.authLoading
-      ? 'Opening Google Sign-In…'
-      : (state.loginPending ? 'Reopen Google Sign-In' : 'Continue with Google');
+      ? 'Opening Antigravity Login…'
+      : (state.loginPending ? 'Reopen Antigravity Login' : 'Continue with Google');
     els.btnCheckAuth.classList.toggle('is-hidden', !state.loginPending);
     if (els.btnCopyAuth) {
-      els.btnCopyAuth.classList.toggle('is-hidden', !(state.loginPending && state.pendingAuthUrl));
+      els.btnCopyAuth.classList.toggle('is-hidden', !(state.loginPending && state.pendingAuthUrl && auth.last_error));
     }
 
     updateSidebarMiniQuota();
@@ -2996,7 +3039,10 @@
       case 'completed':
         turn.status = ev.status || 'completed';
         turn.exitCode = ev.exit_code;
-        turn.durationMs = ev.duration_ms;
+        turn.finishedAt = Date.now();
+        turn.durationMs = (ev.duration_ms && ev.duration_ms > 0)
+          ? ev.duration_ms
+          : Math.max(1000, turn.finishedAt - (turn.startedAt || turn.createdAt || turn.finishedAt));
         if (turn.status === 'completed') playCompletionChime();
         turn.tools.forEach((t) => {
           if (!t.done) {
@@ -3010,6 +3056,7 @@
         persistCurrentThread();
         updateSendButton();
         renderReviewBar();
+        renderBackgroundTasks();
         scanLocalhostPorts();
         refreshQuickHtmlFiles();
         flushStreamRender(true);
@@ -3190,20 +3237,29 @@
       const steps = Array.isArray(turn.steps) ? turn.steps : [];
       const isRunning = turn.status === 'running';
 
-      // 1:1 Stage 1: Pure left-aligned `Thinking` slow silky shimmer wave
-      const showPureThinking = isRunning && tools.length === 0 && steps.length === 0 && !turn.output;
-      const thinkingWaveHtml = showPureThinking
-        ? '<div class="agy-thinking-shimmer">Thinking</div>'
-        : '';
+      const turnStartedAt = turn.startedAt || turn.createdAt || Date.now();
+      const liveElapsedText = formatElapsedDuration(Date.now() - turnStartedAt, true);
 
-      // 1:1 Completed summary line (`Worked for 49s ›  ○ 5/5 steps` — Screenshot 1)
+      // 1:1 Stage 1: Pure left-aligned `Thinking <time>` slow silky shimmer wave
+      const showPureThinking = isRunning && tools.length === 0 && steps.length === 0 && !turn.output;
+      const showWorkingLive = isRunning && !showPureThinking;
+      const thinkingWaveHtml = showPureThinking
+        ? '<div class="agy-live-status"><span class="agy-thinking-shimmer">Thinking</span><span class="agy-step-timer" data-started-ms="' + turnStartedAt + '">' + escapeHtml(liveElapsedText) + '</span></div>'
+        : (showWorkingLive
+            ? '<div class="agy-live-status"><span class="agy-thinking-shimmer">Working</span><span class="agy-step-timer" data-started-ms="' + turnStartedAt + '">' + escapeHtml(liveElapsedText) + '</span></div>'
+            : '');
+
+      // 1:1 Completed summary line (`Worked for 11m › • ○ 5/5 steps` — Screenshot 1)
       const doneStepsCount = steps.filter((s) => s.status === 'done').length;
       const totalActivityCount = steps.length > 0 ? steps.length : tools.length;
-      const workedSecs = turn.durationMs && turn.durationMs >= 1000 ? Math.round(turn.durationMs / 1000) : null;
-      const workedSummaryHtml = !isRunning && (workedSecs || totalActivityCount > 0)
+      const effectiveDurationMs = (turn.durationMs && turn.durationMs >= 500)
+        ? turn.durationMs
+        : (turn.finishedAt && turnStartedAt ? Math.max(0, turn.finishedAt - turnStartedAt) : 0);
+      const workedLabel = effectiveDurationMs >= 500 ? formatElapsedDuration(effectiveDurationMs, false) : '';
+      const workedSummaryHtml = !isRunning && (workedLabel || totalActivityCount > 0)
         ? '<div class="agy-worked-summary">' +
-            (workedSecs ? ('<span>Worked for ' + workedSecs + 's &#x203a;</span>') : '') +
-            (workedSecs && totalActivityCount > 0 ? '<span class="agy-worked-dot">&#x2022;</span>' : '') +
+            (workedLabel ? ('<span>Worked for ' + escapeHtml(workedLabel) + ' &#x203a;</span>') : '') +
+            (workedLabel && totalActivityCount > 0 ? '<span class="agy-worked-dot">&#x2022;</span>' : '') +
             (steps.length > 0
               ? ('<span>&#x25CB; ' + doneStepsCount + '/' + steps.length + ' steps</span>')
               : (tools.length > 0 ? ('<span>&#x25CB; ' + tools.length + (tools.length === 1 ? ' step' : ' steps') + '</span>') : '')) +
@@ -3224,13 +3280,13 @@
         const body = [];
         if (tl.input != null) body.push('Input:\n' + formatJsonPreview(tl.input));
         if (tl.output != null) body.push('Output:\n' + formatJsonPreview(tl.output));
-        const runningSecs = !tl.done && tl.startedAt ? Math.max(0, Math.floor((Date.now() - tl.startedAt) / 1000)) : null;
+        const runningText = !tl.done && tl.startedAt ? formatElapsedDuration(Date.now() - tl.startedAt, true) : '';
         const labelSpan = !tl.done
           ? '<span class="agy-thinking-shimmer">' + escapeHtml(label) + '</span>'
           : '<span>' + escapeHtml(label) + '</span>';
         const timerSpan = !tl.done && tl.startedAt
-          ? '<span class="agy-step-timer" data-started-ms="' + tl.startedAt + '">' + runningSecs + 's</span>'
-          : (tl.durationMs && tl.durationMs >= 1000 ? '<span class="agy-step-timer">' + Math.round(tl.durationMs / 1000) + 's</span>' : '');
+          ? '<span class="agy-step-timer" data-started-ms="' + tl.startedAt + '">' + escapeHtml(runningText) + '</span>'
+          : (tl.durationMs && tl.durationMs >= 1000 ? '<span class="agy-step-timer">' + escapeHtml(formatElapsedDuration(tl.durationMs, false)) + '</span>' : '');
         return (
           '<details class="agy-step-details">' +
             '<summary>' + labelSpan + timerSpan + '<span class="agy-step-chev">&#x203a;</span></summary>' +
@@ -3333,6 +3389,7 @@
 
     if (!has) {
       els.prevPortsList.innerHTML = '<span style="font-size:11.5px;color:var(--agy-fg-subtle);white-space:nowrap">Tidak ada port localhost aktif</span>';
+      renderBackgroundTasks();
       return;
     }
     const activePort = state.previewTarget && state.previewTarget.kind === 'port' ? state.previewTarget.port : null;
@@ -3344,6 +3401,102 @@
         '<button type="button" class="agy-port-stop" data-stop-port="' + p.port + '" title="Matikan server port ' + p.port + '" aria-label="Stop port ' + p.port + '">&#x2715;</button>' +
       '</span>'
     ).join('');
+    renderBackgroundTasks();
+  }
+
+  function syncPreviewLauncherMode() {
+    if (!els.panePreview) return;
+    const launcherOnly = !state.previewTarget && !state.previewShowChrome;
+    els.panePreview.classList.toggle('is-launcher', launcherOnly);
+  }
+
+  function returnToPreviewLauncher() {
+    state.previewTarget = null;
+    state.previewShowChrome = false;
+    if (els.prevIframe) {
+      els.prevIframe.src = 'about:blank';
+      els.prevIframe.classList.add('is-hidden');
+    }
+    if (els.prevEmpty) els.prevEmpty.classList.remove('is-hidden');
+    syncPreviewLauncherMode();
+    renderBackgroundTasks();
+  }
+
+  function renderBackgroundTasks() {
+    if (!els.bgTasksList || !els.bgTasksCount) return;
+    const tasks = [];
+    (state.detectedPorts || []).forEach((p) => {
+      tasks.push({
+        kind: 'port',
+        port: p.port,
+        title: 'Local server listening on localhost:' + p.port,
+        badge: ':' + p.port
+      });
+    });
+    if (state.runSessionId) {
+      tasks.push({
+        kind: 'run',
+        title: 'Running ' + (state.runLastLabel || 'workspace target'),
+        badge: 'LIVE'
+      });
+    }
+    if (state.termux && typeof state.termux.getSessionsCount === 'function') {
+      const cnt = state.termux.getSessionsCount();
+      if (cnt > 0) {
+        tasks.push({
+          kind: 'terminal',
+          title: 'Ubuntu 24.04 LTS Terminal (' + cnt + (cnt === 1 ? ' session)' : ' sessions)'),
+          badge: 'TTY'
+        });
+      }
+    }
+    const recentTurns = (state.turns || []).slice().reverse();
+    for (let i = 0; i < recentTurns.length; i++) {
+      const t = recentTurns[i];
+      const toolList = Array.isArray(t.tools) ? t.tools : [];
+      if (toolList.length > 0) {
+        for (let j = toolList.length - 1; j >= 0; j--) {
+          const tl = toolList[j];
+          tasks.push({
+            kind: 'turn',
+            title: humanizeToolAction(tl),
+            badge: !tl.done ? 'LIVE' : (tl.durationMs ? formatElapsedDuration(tl.durationMs, false) : '')
+          });
+          if (tasks.length >= 24) break;
+        }
+      } else if (t.prompt) {
+        tasks.push({
+          kind: 'turn',
+          title: String(t.prompt).replace(/\s+/g, ' ').trim().slice(0, 64),
+          badge: t.status === 'running' ? 'LIVE' : (t.durationMs ? formatElapsedDuration(t.durationMs, false) : '')
+        });
+      }
+      if (tasks.length >= 24) break;
+    }
+
+    els.bgTasksCount.textContent = String(tasks.length);
+    if (tasks.length === 0) {
+      els.bgTasksList.innerHTML = '<div class="agy-bg-task-empty">No recent background tasks</div>';
+      if (els.bgTasksAll) els.bgTasksAll.classList.add('is-hidden');
+      return;
+    }
+
+    const limit = state.bgTasksExpanded ? tasks.length : 4;
+    const shown = tasks.slice(0, limit);
+    const termSvg = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"/><polyline points="7 15 11 11 7 7"/><line x1="13" y1="15" x2="17" y2="15"/></svg>';
+    els.bgTasksList.innerHTML = shown.map((item) =>
+      '<button type="button" class="agy-bg-task-item" data-bg-kind="' + escapeHtml(item.kind) + '"' +
+        (item.port ? (' data-bg-port="' + item.port + '"') : '') + '>' +
+        termSvg +
+        '<span class="agy-bg-task-title">' + escapeHtml(item.title) + '</span>' +
+        (item.badge ? '<span class="agy-bg-task-badge">' + escapeHtml(item.badge) + '</span>' : '') +
+      '</button>'
+    ).join('');
+    if (els.bgTasksAll) {
+      const hasMore = tasks.length > 4;
+      els.bgTasksAll.classList.toggle('is-hidden', !hasMore);
+      els.bgTasksAll.textContent = state.bgTasksExpanded ? 'Show less' : 'See all';
+    }
   }
 
   async function stopLocalhostPort(port) {
@@ -3354,10 +3507,7 @@
       const data = await resp.json().catch(() => ({}));
       state.hintedPorts.delete(p);
       if (state.previewTarget && state.previewTarget.kind === 'port' && state.previewTarget.port === p) {
-        state.previewTarget = null;
-        els.prevIframe.src = 'about:blank';
-        els.prevIframe.classList.add('is-hidden');
-        els.prevEmpty.classList.remove('is-hidden');
+        returnToPreviewLauncher();
       }
       await scanLocalhostPorts();
       showToast(data.stopped ? ('Server :' + p + ' dimatikan.') : (data.message || ('Port :' + p + ' sudah tidak aktif.')), false);
@@ -3420,6 +3570,7 @@
     els.prevEmpty.classList.add('is-hidden');
     els.prevIframe.classList.remove('is-hidden');
     els.prevIframe.src = src;
+    syncPreviewLauncherMode();
     renderDetectedPorts();
     applyPreviewViewport();
   }
@@ -5226,7 +5377,10 @@
       els.btnHideSnow.addEventListener('click', () => setSnowHidden(true));
     }
 
-    els.btnAux.addEventListener('click', () => setAuxOpen(!state.auxOpen));
+    els.btnAux.addEventListener('click', () => {
+      if (state.auxOpen) setAuxOpen(false);
+      else setAuxOpen(true, 'preview');
+    });
     els.auxClose.addEventListener('click', () => setAuxOpen(false));
     document.querySelectorAll('[data-aux-tab]').forEach((btn) => {
       btn.addEventListener('click', () => switchAuxTab(btn.getAttribute('data-aux-tab')));
@@ -5518,6 +5672,36 @@
         els.prevUrlForm.dispatchEvent(new Event('submit', { cancelable: true, bubbles: true }));
       });
     }
+    if (els.prevBackLauncher) {
+      els.prevBackLauncher.addEventListener('click', returnToPreviewLauncher);
+    }
+    if (els.launcherMore) {
+      els.launcherMore.addEventListener('click', () => {
+        state.previewShowChrome = !state.previewShowChrome;
+        syncPreviewLauncherMode();
+        if (state.previewShowChrome) scanLocalhostPorts();
+      });
+    }
+    if (els.bgTasksAll) {
+      els.bgTasksAll.addEventListener('click', () => {
+        state.bgTasksExpanded = !state.bgTasksExpanded;
+        renderBackgroundTasks();
+      });
+    }
+    if (els.bgTasksList) {
+      els.bgTasksList.addEventListener('click', (e) => {
+        const btn = e.target.closest('[data-bg-kind]');
+        if (!btn) return;
+        const kind = btn.getAttribute('data-bg-kind');
+        if (kind === 'port') openLocalhostPreview(Number(btn.getAttribute('data-bg-port')), '/');
+        else if (kind === 'run') switchAuxTab('run');
+        else if (kind === 'terminal') switchAuxTab('terminal');
+        else if (kind === 'turn') {
+          if (!isWideViewport()) setAuxOpen(false);
+          if (els.stream) els.stream.scrollTo({ top: els.stream.scrollHeight, behavior: 'smooth' });
+        }
+      });
+    }
     if (els.launcherList) {
       els.launcherList.addEventListener('click', (e) => {
         const btn = e.target.closest('[data-launch-act]');
@@ -5528,7 +5712,12 @@
         else if (act === 'apps') { switchAuxTab('files'); switchFilesSubTab('apps'); }
         else if (act === 'terminal') switchAuxTab('terminal');
         else if (act === 'run') switchAuxTab('run');
-        else if (act === 'browser' && els.launcherInput) els.launcherInput.focus();
+        else if (act === 'browser') {
+          state.previewShowChrome = true;
+          syncPreviewLauncherMode();
+          scanLocalhostPorts();
+          if (els.prevUrlInput) els.prevUrlInput.focus();
+        }
       });
     }
     if (els.stream) {
@@ -5777,18 +5966,20 @@
     renderSidebarThreads();
     renderRunStepBar('node');
     renderPreviewConsole();
+    syncPreviewLauncherMode();
+    renderBackgroundTasks();
     updateAuthUi();
     applyUiPrefs();
     setSnowHidden(state.snowHidden);
     renderStream(false);
     syncScrollDownButton();
-    // Live 1s elapsed timer for active tool rows without re-rendering full stream DOM
+    // Live 1s elapsed timer for active Thinking / Working / tool rows without re-rendering full stream DOM
     state.stepTimerId = window.setInterval(() => {
       if (!state.activeRunId || document.visibilityState !== 'visible') return;
       const now = Date.now();
       document.querySelectorAll('.agy-step-timer[data-started-ms]').forEach((el) => {
         const started = Number(el.getAttribute('data-started-ms') || 0);
-        if (started > 0) el.textContent = Math.max(0, Math.floor((now - started) / 1000)) + 's';
+        if (started > 0) el.textContent = formatElapsedDuration(now - started, true);
       });
     }, 1000);
     if (!boot.authed) {

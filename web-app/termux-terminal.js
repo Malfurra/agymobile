@@ -914,6 +914,10 @@
       return this.sessions.find((s) => s.id === this.activeSessionId) || this.sessions[0] || null;
     }
 
+    getSessionsCount() {
+      return Array.isArray(this.sessions) ? this.sessions.length : 0;
+    }
+
     async ensureReadyAndOpen() {
       this.measureAndResize();
       await this._refreshUbuntuStatus();

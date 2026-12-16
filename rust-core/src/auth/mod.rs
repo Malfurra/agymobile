@@ -1652,7 +1652,7 @@ impl AuthManager {
 
             match outcome {
                 Ok(Ok(status)) if status.success() => {
-                    let _ = time::timeout(Duration::from_secs(1), &mut drain).await;
+                    drain.abort();
                     manager.finalize_native_login(&serde_json::Value::Null).await;
                     info!("Native Antigravity Google OAuth login completed via `agy login`");
                 }
@@ -2016,7 +2016,7 @@ impl AuthManager {
         })
     }
 
-    async fn finalize_native_login(&self, result_val: &serde_json::Value) {
+    async fn finalize_native_login(self: &Arc<Self>, result_val: &serde_json::Value) {
         let mut claims = extract_claims_from_value(result_val);
         if claims.subscription_tier.is_none() {
             claims.subscription_tier = extract_acp_meta_tier(result_val);
@@ -2067,8 +2067,12 @@ impl AuthManager {
             guard.last_error = None;
         }
 
-        // Enrich with live tier and quota from `libagy.so usage --json`.
-        self.sync_native_agy_status().await;
+        // Enrich profile, live tier, and quota asynchronously so the Android login sheet
+        // can dismiss immediately without waiting on a second CLI invocation.
+        let bg = Arc::clone(self);
+        tokio::spawn(async move {
+            bg.sync_native_agy_status().await;
+        });
     }
 
     pub async fn cached_usage_report(&self) -> Option<UsageReport> {
@@ -2680,16 +2684,20 @@ async fn handle_loopback_callback(
             let html = format!(
                 "<!doctype html><html><head><meta charset='utf-8'>\
                  <meta name='viewport' content='width=device-width,initial-scale=1'>\
-                 <title>CodeDroid Sign-In Complete</title>\
-                 <style>body{{font-family:system-ui,sans-serif;background:#1e1e1e;color:#e5e5e5;\
+                 <title>Antigravity Login</title>\
+                 <style>body{{font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;background:#050506;color:#f1f1f4;\
                  display:flex;align-items:center;justify-content:center;min-height:100vh;margin:0;padding:24px;}}\
-                 .card{{max-width:420px;background:#252526;border:1px solid #3c3c3c;border-radius:12px;padding:24px;text-align:center;}}\
-                 a.btn{{display:inline-block;margin-top:16px;padding:10px 18px;background:#0e639c;color:#fff;\
-                 text-decoration:none;border-radius:8px;font-weight:600;}}</style></head>\
-                 <body><div class='card'><h2>Sign-in complete</h2>\
-                 <p>Authenticated as {label}. Return to CodeDroid to continue.</p>\
-                 <a class='btn' href='codedroid://auth/done'>Return to CodeDroid</a>\
-                 </div></body></html>"
+                 .card{{width:100%;max-width:380px;background:#0f0f12;border:1px solid rgba(255,255,255,0.12);border-radius:16px;padding:28px 24px;text-align:center;}}\
+                 .badge{{display:inline-flex;align-items:center;gap:6px;padding:4px 10px;border-radius:999px;background:rgba(66,133,244,0.14);color:#8ab4f8;font-size:12px;font-weight:600;margin-bottom:14px;}}\
+                 h2{{margin:0 0 8px;font-size:20px;font-weight:600;letter-spacing:-0.02em;}}\
+                 p{{margin:0;color:#9898a2;font-size:13.5px;line-height:1.5;}}\
+                 a.btn{{display:inline-block;margin-top:20px;padding:10px 20px;background:#ffffff;color:#0b0b0d;\
+                 text-decoration:none;border-radius:10px;font-size:13.5px;font-weight:600;}}</style></head>\
+                 <body><div class='card'><div class='badge'>&#x2713; Antigravity Login</div>\
+                 <h2>Signed in successfully</h2>\
+                 <p>Authenticated as <strong>{label}</strong>. Returning to Singularity…</p>\
+                 <a class='btn' href='codedroid://auth/done'>Return to Singularity</a>\
+                 </div><script>setTimeout(function(){{window.location.replace('codedroid://auth/done');}},120);</script></body></html>"
             );
             (StatusCode::OK, headers, Html(html)).into_response()
         }
@@ -2698,12 +2706,16 @@ async fn handle_loopback_callback(
             let html = format!(
                 "<!doctype html><html><head><meta charset='utf-8'>\
                  <meta name='viewport' content='width=device-width,initial-scale=1'>\
-                 <title>CodeDroid Sign-In Failed</title>\
-                 <style>body{{font-family:system-ui,sans-serif;background:#1e1e1e;color:#e5e5e5;\
+                 <title>Antigravity Login</title>\
+                 <style>body{{font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;background:#050506;color:#f1f1f4;\
                  display:flex;align-items:center;justify-content:center;min-height:100vh;margin:0;padding:24px;}}\
-                 .card{{max-width:420px;background:#252526;border:1px solid #6b2c2c;border-radius:12px;padding:24px;text-align:center;}}</style></head>\
-                 <body><div class='card'><h2>Sign-in failed</h2><p>{escaped}</p>\
-                 <p>Close this tab and retry from CodeDroid.</p></div></body></html>"
+                 .card{{width:100%;max-width:380px;background:#0f0f12;border:1px solid rgba(239,68,68,0.35);border-radius:16px;padding:28px 24px;text-align:center;}}\
+                 .badge{{display:inline-flex;align-items:center;gap:6px;padding:4px 10px;border-radius:999px;background:rgba(239,68,68,0.14);color:#fca5a5;font-size:12px;font-weight:600;margin-bottom:14px;}}\
+                 h2{{margin:0 0 8px;font-size:20px;font-weight:600;}}\
+                 p{{margin:6px 0 0;color:#9898a2;font-size:13px;line-height:1.5;word-break:break-word;}}</style></head>\
+                 <body><div class='card'><div class='badge'>Antigravity Login</div>\
+                 <h2>Sign-in could not be completed</h2><p>{escaped}</p>\
+                 <p>Close this tab and retry Antigravity Login from Singularity.</p></div></body></html>"
             );
             (err.status_code(), headers, Html(html)).into_response()
         }

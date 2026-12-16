@@ -439,7 +439,11 @@ pub fn configure_ubuntu_rootfs(config: &EngineConfig) -> Result<()> {
         0o644,
     )?;
 
-    // 2b. PRoot-safe `sudo` shim in `/usr/local/bin/sudo` (takes priority over `/usr/bin/sudo`
+    // 2b. Seed Android process GIDs into /etc/group so login shells, `groups`, `id`, and
+    // `sudo` never print "groups: cannot find name for group ID 3003 / 9997 / ...".
+    seed_android_groups_into_etc_group(rootfs)?;
+
+    // 2c. PRoot-safe `sudo` shim in `/usr/local/bin/sudo` (takes priority over `/usr/bin/sudo`
     // which otherwise fails under non-root Android PRoot due to `nosuid` mount flags).
     write_file_atomic(
         &rootfs.join("usr/local/bin/sudo"),
@@ -469,6 +473,20 @@ pub fn configure_ubuntu_rootfs(config: &EngineConfig) -> Result<()> {
             "  esac\n",
             "done\n",
             "if [ $# -eq 0 ]; then\n",
+            "  exec /bin/bash --login\n",
+            "fi\n",
+            "if [ \"$1\" = \"su\" ]; then\n",
+            "  shift\n",
+            "  while [ $# -gt 0 ]; do\n",
+            "    case \"$1\" in\n",
+            "      -|-l|--login|root) shift ;;\n",
+            "      -c)\n",
+            "        shift\n",
+            "        exec /bin/bash -lc \"${1:-}\"\n",
+            "        ;;\n",
+            "      *) break ;;\n",
+            "    esac\n",
+            "  done\n",
             "  exec /bin/bash --login\n",
             "fi\n",
             "exec \"$@\"\n"
@@ -547,12 +565,13 @@ pub fn configure_ubuntu_rootfs(config: &EngineConfig) -> Result<()> {
         0o755,
     )?;
 
-    // 6. Clean Termux + Ubuntu 24.04 shell profile & prompt.
+    // 6. Clean Termux + Ubuntu 24.04 shell profile & crisp mobile-friendly prompt.
     let profile_script = concat!(
         "export LANG=C.UTF-8\n",
         "export LC_ALL=C.UTF-8\n",
         "export TERM=${TERM:-xterm-256color}\n",
         "export COLORTERM=${COLORTERM:-truecolor}\n",
+        "export PROMPT_DIRTRIM=2\n",
         "export PATH=\"/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:/opt/singularity/bin\"\n",
         "alias ls='ls --color=auto'\n",
         "alias ll='ls -alFh --color=auto'\n",
@@ -591,6 +610,89 @@ pub fn configure_ubuntu_rootfs(config: &EngineConfig) -> Result<()> {
     Ok(())
 }
 
+fn collect_android_process_gids() -> Vec<u32> {
+    let mut gids: Vec<u32> = vec![1015, 1028, 1077, 3003, 3004, 9997, 9998, 9999, 50000];
+    if let Ok(status) = fs::read_to_string("/proc/self/status") {
+        for line in status.lines() {
+            if let Some(rest) = line
+                .strip_prefix("Groups:")
+                .or_else(|| line.strip_prefix("Gid:"))
+            {
+                for tok in rest.split_whitespace() {
+                    if let Ok(gid) = tok.parse::<u32>() {
+                        if gid > 0 {
+                            gids.push(gid);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    gids.sort_unstable();
+    gids.dedup();
+    gids
+}
+
+fn android_gid_name(gid: u32) -> String {
+    match gid {
+        1015 => "aid_sdcard_rw".to_string(),
+        1028 => "aid_sdcard_r".to_string(),
+        1077 => "aid_ext_data_rw".to_string(),
+        3003 => "aid_inet".to_string(),
+        3004 => "aid_net_raw".to_string(),
+        9997 => "aid_everybody".to_string(),
+        9998 => "aid_misc".to_string(),
+        9999 => "aid_nobody".to_string(),
+        other => format!("aid_g{other}"),
+    }
+}
+
+fn seed_android_groups_into_etc_group(rootfs: &Path) -> Result<()> {
+    let gids = collect_android_process_gids();
+    seed_android_groups_with_gids(rootfs, &gids)
+}
+
+fn seed_android_groups_with_gids(rootfs: &Path, gids: &[u32]) -> Result<()> {
+    let group_path = rootfs.join("etc/group");
+    let existing = fs::read_to_string(&group_path).unwrap_or_default();
+    let mut present_gids = std::collections::HashSet::<u32>::new();
+    let mut present_names = std::collections::HashSet::<String>::new();
+    for line in existing.lines() {
+        let mut parts = line.split(':');
+        if let (Some(name), Some(_pw), Some(gid_str)) = (parts.next(), parts.next(), parts.next()) {
+            present_names.insert(name.to_string());
+            if let Ok(gid) = gid_str.trim().parse::<u32>() {
+                present_gids.insert(gid);
+            }
+        }
+    }
+
+    let mut additions = String::new();
+    for &gid in gids {
+        if gid == 0 || present_gids.contains(&gid) {
+            continue;
+        }
+        let mut name = android_gid_name(gid);
+        if present_names.contains(&name) {
+            name = format!("aid_gid_{gid}");
+        }
+        present_gids.insert(gid);
+        present_names.insert(name.clone());
+        additions.push_str(&format!("{name}:x:{gid}:\n"));
+    }
+
+    if additions.is_empty() {
+        return Ok(());
+    }
+
+    let mut updated = existing;
+    if !updated.is_empty() && !updated.ends_with('\n') {
+        updated.push('\n');
+    }
+    updated.push_str(&additions);
+    write_file_atomic(&group_path, updated.as_bytes(), 0o644)
+}
+
 /// Complete launch plan for spawning an interactive or one-shot Ubuntu 24.04 LTS shell
 /// inside PRoot without leaking Android Bionic `LD_LIBRARY_PATH` into Ubuntu glibc binaries.
 #[derive(Debug, Clone)]
@@ -613,6 +715,7 @@ pub fn build_ubuntu_proot_launch(
     }
 
     let rootfs = &config.ubuntu_rootfs_dir;
+    let _ = seed_android_groups_into_etc_group(rootfs);
     let proc_dir = &config.ubuntu_proc_dir;
     let shm_dir = config.tmp_dir.join("shm");
     let _ = fs::create_dir_all(&shm_dir);
@@ -679,10 +782,15 @@ pub fn build_ubuntu_proot_launch(
         args.push("/storage/emulated/0:/storage/emulated/0".to_string());
     }
 
-    let guest_cwd = if cwd_readable {
+    // Use `/root/workspace` when opening the default workspace so the bash prompt stays a
+    // crisp single line (`ubuntu@24.04:~/workspace# `) on narrow mobile screens while
+    // writing to the exact same bind-mounted directory as `config.default_workspace_dir`.
+    let guest_cwd = if ws_readable && cwd == ws {
+        "/root/workspace".to_string()
+    } else if cwd_readable {
         cwd.to_string_lossy().into_owned()
     } else if ws_readable {
-        ws.to_string_lossy().into_owned()
+        "/root/workspace".to_string()
     } else {
         "/root".to_string()
     };
@@ -792,7 +900,24 @@ mod tests {
         assert!(cfg.ubuntu_rootfs_dir.join("usr/local/bin/ubuntu-devtools").is_file());
         assert!(cfg.ubuntu_proc_dir.join("stat").is_file());
 
+        // Verify Android supplementary GIDs (e.g. 3003, 9997, 20702, 50702) are seeded
+        // idempotently into /etc/group so `groups`/`sudo`/`su` emit zero warnings.
+        seed_android_groups_with_gids(&cfg.ubuntu_rootfs_dir, &[3003, 9997, 20702, 50702]).unwrap();
+        seed_android_groups_with_gids(&cfg.ubuntu_rootfs_dir, &[3003, 9997, 20702, 50702]).unwrap();
+        let group_txt = fs::read_to_string(cfg.ubuntu_rootfs_dir.join("etc/group")).unwrap();
+        assert!(group_txt.contains("aid_inet:x:3003:"));
+        assert!(group_txt.contains("aid_everybody:x:9997:"));
+        assert_eq!(group_txt.matches(":x:20702:").count(), 1);
+        assert_eq!(group_txt.matches(":x:50702:").count(), 1);
+
+        let sudo_txt = fs::read_to_string(cfg.ubuntu_rootfs_dir.join("usr/local/bin/sudo")).unwrap();
+        assert!(sudo_txt.contains("\"$1\" = \"su\""));
+
+        let profile_txt = fs::read_to_string(cfg.ubuntu_rootfs_dir.join("etc/profile.d/singularity.sh")).unwrap();
+        assert!(profile_txt.contains("PROMPT_DIRTRIM=2"));
+
         let spec = build_ubuntu_proot_launch(&cfg, &ws, None).expect("proot launch spec");
+        assert!(spec.args.contains(&"/root/workspace".to_string()));
         assert!(spec.args.contains(&"--link2symlink".to_string()));
         assert!(spec.args.contains(&"/usr/bin/env".to_string()));
         assert!(spec.args.contains(&"-i".to_string()));

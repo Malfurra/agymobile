@@ -46,6 +46,7 @@ public final class AuthManager {
     private static final String EXTRA_CUSTOM_TABS_COLOR_SCHEME = "androidx.browser.customtabs.extra.COLOR_SCHEME";
     private static final String EXTRA_CUSTOM_TABS_TITLE_VISIBILITY = "android.support.customtabs.extra.TITLE_VISIBILITY";
     private static final String EXTRA_CUSTOM_TABS_SHARE_STATE = "androidx.browser.customtabs.extra.SHARE_STATE";
+    private static final String EXTRA_CUSTOM_TABS_URL_BAR_HIDING = "android.support.customtabs.extra.ENABLE_URLBAR_HIDING";
 
     private static final String[] PREFERRED_CUSTOM_TABS_PACKAGES = {
             "com.android.chrome",
@@ -119,6 +120,11 @@ public final class AuthManager {
     }
 
     public void launchAuthSheet(Activity activity, String rawUrl, String loginHint) {
+        launchAuthSheetForResult(activity, rawUrl, loginHint, -1);
+    }
+
+    @SuppressWarnings("deprecation")
+    public void launchAuthSheetForResult(Activity activity, String rawUrl, String loginHint, int requestCode) {
         Uri parsed = parseAllowedAuthUri(rawUrl);
         if (parsed == null) {
             throw new IllegalArgumentException("Blocked disallowed URL scheme for auth launch");
@@ -132,7 +138,7 @@ public final class AuthManager {
             uri = parsed.buildUpon().appendQueryParameter("login_hint", loginHint).build();
         }
 
-        int bgColor = Color.parseColor("#0D0D10");
+        int bgColor = Color.parseColor("#0F0F12");
 
         // Tier 1: Full-screen dark Custom Tab pinned to a resolved Custom Tabs browser package.
         String customTabsPkg = resolveCustomTabsPackage(activity, uri);
@@ -143,7 +149,11 @@ public final class AuthManager {
                 tabIntent.setPackage(customTabsPkg);
                 tabIntent.putExtra(Browser.EXTRA_APPLICATION_ID, activity.getPackageName());
                 if (tabIntent.resolveActivity(activity.getPackageManager()) != null) {
-                    activity.startActivity(tabIntent);
+                    if (requestCode >= 0) {
+                        activity.startActivityForResult(tabIntent, requestCode);
+                    } else {
+                        activity.startActivity(tabIntent);
+                    }
                     return;
                 }
             } catch (Exception err) {
@@ -156,7 +166,11 @@ public final class AuthManager {
         fallback.addCategory(Intent.CATEGORY_BROWSABLE);
         try {
             if (fallback.resolveActivity(activity.getPackageManager()) != null) {
-                activity.startActivity(fallback);
+                if (requestCode >= 0) {
+                    activity.startActivityForResult(fallback, requestCode);
+                } else {
+                    activity.startActivity(fallback);
+                }
                 return;
             }
         } catch (Exception err) {
@@ -164,7 +178,7 @@ public final class AuthManager {
         }
 
         // Tier 3: Explicit browser chooser.
-        activity.startActivity(Intent.createChooser(fallback, "Sign in with Google"));
+        activity.startActivity(Intent.createChooser(fallback, "Antigravity Login"));
     }
 
     @SuppressWarnings("deprecation")
@@ -215,6 +229,7 @@ public final class AuthManager {
         intent.putExtra(EXTRA_CUSTOM_TABS_COLOR_SCHEME, 2); // COLOR_SCHEME_DARK
         intent.putExtra(EXTRA_CUSTOM_TABS_TITLE_VISIBILITY, 1); // SHOW_PAGE_TITLE
         intent.putExtra(EXTRA_CUSTOM_TABS_SHARE_STATE, 2); // SHARE_STATE_OFF
+        intent.putExtra(EXTRA_CUSTOM_TABS_URL_BAR_HIDING, true);
         return intent;
     }
 

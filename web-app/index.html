@@ -149,12 +149,20 @@
 
       <!-- Pure Black Center Surface (1:1 Antigravity 2.0 PC Canvas) -->
       <div class="agy-stage">
-        <!-- Unauthenticated Sign-In Gate -->
+        <!-- Unauthenticated Sign-In Gate (Official Antigravity Login) -->
         <section class="agy-lock-screen" id="agy-lock-screen">
           <div class="agy-lock-card">
             <div class="agy-lock-logo" id="agy-lock-logo"></div>
-            <h1>Sign in to Singularity</h1>
-            <p>Masuk dengan akun Google Anda untuk menyinkronkan model, kuota Pro/Ultra, dan agen on-device.</p>
+            <div class="agy-lock-pill">
+              <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>
+              <span>Antigravity Login</span>
+            </div>
+            <h1>Sign in to Antigravity</h1>
+            <p>Masuk dengan akun Google resmi Anda untuk menyinkronkan model, kuota Google AI Pro/Ultra, dan agen on-device.</p>
+            <div class="agy-lock-pending is-hidden" id="agy-lock-pending">
+              <span class="agy-thinking-shimmer">Waiting for Antigravity Login…</span>
+              <span class="agy-lock-pending-sub">Selesaikan verifikasi akun Google Anda — aplikasi akan kembali otomatis.</span>
+            </div>
             <div class="agy-lock-error is-hidden" id="agy-lock-error"></div>
             <div class="agy-lock-actions">
               <button type="button" class="agy-google-btn" id="agy-btn-login">
@@ -166,9 +174,10 @@
                 </svg>
                 <span id="agy-btn-login-text">Continue with Google</span>
               </button>
-              <button type="button" class="agy-btn-secondary is-hidden" id="agy-btn-check-auth">Cek Status Login</button>
-              <button type="button" class="agy-btn-secondary is-hidden" id="agy-btn-copy-auth">Salin Link Login</button>
+              <button type="button" class="agy-btn-secondary is-hidden" id="agy-btn-check-auth">Verify Login Status</button>
+              <button type="button" class="agy-btn-secondary is-hidden" id="agy-btn-copy-auth">Copy Antigravity Login Link</button>
             </div>
+            <div class="agy-lock-foot">Official Google OAuth · Subscription Quota Sync</div>
           </div>
         </section>
 
@@ -274,38 +283,44 @@
         <button type="button" class="agy-icon-btn" id="agy-aux-close" title="Close pane" aria-label="Close pane">&#x2715;</button>
       </div>
 
-      <!-- TAB 1: Localhost & HTML Live Preview -->
-      <section class="agy-aux-pane" id="agy-pane-preview">
-        <div class="agy-prev-ports-bar" id="agy-prev-ports-bar">
-          <div class="agy-prev-ports-list" id="agy-prev-ports-list"></div>
-          <button type="button" class="agy-mini-btn" id="agy-prev-scan-btn" title="Scan localhost ports">&#x21bb; Scan</button>
-        </div>
+      <!-- TAB 1: 1:1 Antigravity Right Launcher + Localhost & HTML Live Preview -->
+      <section class="agy-aux-pane is-launcher" id="agy-pane-preview">
+        <div class="agy-prev-chrome" id="agy-prev-chrome">
+          <div class="agy-prev-ports-bar" id="agy-prev-ports-bar">
+            <div class="agy-prev-ports-list" id="agy-prev-ports-list"></div>
+            <button type="button" class="agy-mini-btn" id="agy-prev-scan-btn" title="Scan localhost ports">&#x21bb; Scan</button>
+          </div>
 
-        <form class="agy-prev-url-bar" id="agy-prev-url-form">
-          <button type="button" class="agy-icon-btn-sm" id="agy-prev-reload" title="Reload preview">&#x21bb;</button>
-          <input type="text" id="agy-prev-url-input" class="agy-prev-url-input" placeholder="localhost:5173, 3000, atau index.html…" autocomplete="off" />
-          <button type="submit" class="agy-mini-btn is-accent">Go</button>
-        </form>
+          <form class="agy-prev-url-bar" id="agy-prev-url-form">
+            <button type="button" class="agy-icon-btn-sm" id="agy-prev-back-launcher" title="Back to Quick Launcher" aria-label="Back to Launcher">&larr;</button>
+            <button type="button" class="agy-icon-btn-sm" id="agy-prev-reload" title="Reload preview">&#x21bb;</button>
+            <input type="text" id="agy-prev-url-input" class="agy-prev-url-input" placeholder="localhost:5173, 3000, atau index.html…" autocomplete="off" />
+            <button type="submit" class="agy-mini-btn is-accent">Go</button>
+          </form>
 
-        <div class="agy-prev-toolbar">
-          <button type="button" class="agy-chip-toggle is-active" id="agy-prev-mode-direct">Direct</button>
-          <button type="button" class="agy-chip-toggle" id="agy-prev-mode-proxy">Proxy + Log</button>
-          <button type="button" class="agy-chip-toggle" id="agy-prev-viewport-btn">Mobile</button>
-          <button type="button" class="agy-chip-toggle" id="agy-prev-console-btn">
-            <span>Console</span>
-            <span class="agy-err-count is-hidden" id="agy-prev-err-count">0</span>
-          </button>
-          <div style="flex:1"></div>
-          <button type="button" class="agy-mini-btn" id="agy-prev-external" title="Open in external browser">&#x2197;</button>
+          <div class="agy-prev-toolbar">
+            <button type="button" class="agy-chip-toggle is-active" id="agy-prev-mode-direct">Direct</button>
+            <button type="button" class="agy-chip-toggle" id="agy-prev-mode-proxy">Proxy + Log</button>
+            <button type="button" class="agy-chip-toggle" id="agy-prev-viewport-btn">Mobile</button>
+            <button type="button" class="agy-chip-toggle" id="agy-prev-console-btn">
+              <span>Console</span>
+              <span class="agy-err-count is-hidden" id="agy-prev-err-count">0</span>
+            </button>
+            <div style="flex:1"></div>
+            <button type="button" class="agy-mini-btn" id="agy-prev-external" title="Open in external browser">&#x2197;</button>
+          </div>
         </div>
 
         <div class="agy-prev-stage" id="agy-prev-stage">
           <div class="agy-prev-empty" id="agy-prev-empty">
             <div class="agy-launcher">
-              <form class="agy-launcher-search" id="agy-launcher-form">
-                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="7"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
-                <input type="text" id="agy-launcher-input" placeholder="Search or enter a URL (localhost:3000, index.html…)" autocomplete="off" />
-              </form>
+              <div class="agy-launcher-search-row">
+                <form class="agy-launcher-search" id="agy-launcher-form">
+                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="7"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+                  <input type="text" id="agy-launcher-input" placeholder="Search or enter a URL" autocomplete="off" />
+                </form>
+                <button type="button" class="agy-icon-btn-sm" id="agy-launcher-more" title="Show localhost ports &amp; browser controls" aria-label="Browser controls">&#x22ee;</button>
+              </div>
               <div class="agy-launcher-list" id="agy-launcher-list">
                 <button type="button" class="agy-launcher-item" data-launch-act="review">
                   <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="9" y1="13" x2="15" y2="13"/><line x1="9" y1="17" x2="13" y2="17"/></svg>
@@ -323,17 +338,25 @@
                   <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M3 12h18"/><path d="M12 3a14 14 0 0 1 3.6 9 14 14 0 0 1-3.6 9 14 14 0 0 1-3.6-9 14 14 0 0 1 3.6-9z"/></svg>
                   <span>Browser</span>
                 </button>
+                <button type="button" class="agy-launcher-item" data-launch-act="run">
+                  <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M8 9h8"/><path d="M8 13h5"/></svg>
+                  <span>Run &amp; Debug</span>
+                </button>
                 <button type="button" class="agy-launcher-item" data-launch-act="apps">
-                  <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></svg>
+                  <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3a2.5 2.5 0 0 1 2.5 2.5V7H18a2 2 0 0 1 2 2v3.5h-1.5a2.5 2.5 0 0 0 0 5H20V20a2 2 0 0 1-2 2h-3.5v-1.5a2.5 2.5 0 0 0-5 0V22H6a2 2 0 0 1-2-2v-3.5h1.5a2.5 2.5 0 0 0 0-5H4V9a2 2 0 0 1 2-2h3.5V5.5A2.5 2.5 0 0 1 12 3z"/></svg>
                   <span>Installed Apps</span>
                   <span class="agy-launcher-chev">&#x203a;</span>
                 </button>
-                <button type="button" class="agy-launcher-item" data-launch-act="run">
-                  <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><polygon points="6 4 20 12 6 20 6 4"/></svg>
-                  <span>Run &amp; Debug</span>
-                </button>
               </div>
               <div class="agy-prev-quick-files" id="agy-prev-quick-files"></div>
+              <div class="agy-bg-tasks" id="agy-bg-tasks">
+                <div class="agy-bg-tasks-head">
+                  <span>Background Tasks</span>
+                  <span class="agy-bg-tasks-count" id="agy-bg-tasks-count">0</span>
+                </div>
+                <div class="agy-bg-tasks-list" id="agy-bg-tasks-list"></div>
+                <button type="button" class="agy-bg-tasks-all is-hidden" id="agy-bg-tasks-all">See all</button>
+              </div>
             </div>
           </div>
           <iframe

@@ -73,6 +73,7 @@ public final class MainActivity extends Activity {
     private static final int REQ_NOTIFICATION_PERMISSION = 4100;
     private static final int REQ_LEGACY_STORAGE = 4101;
     private static final int REQ_MANAGE_STORAGE = 4103;
+    private static final int REQ_AUTH_CUSTOM_TAB = 4105;
 
     private AuthManager authManager;
     private FilePickerBridge filePickerBridge;
@@ -290,6 +291,24 @@ public final class MainActivity extends Activity {
             refreshStorageKeyVisibility();
             dispatchJs("window.dispatchEvent(new CustomEvent('codedroid:storage-permission-changed', { detail: { granted: "
                     + StorageHelper.hasAllFilesAccess(getApplicationContext()) + " } }));");
+        } else if (requestCode == REQ_AUTH_CUSTOM_TAB) {
+            bgExecutor.execute(() -> {
+                try {
+                    String statusJson = NativeBridge.getAuthStatus();
+                    if (statusJson != null && statusJson.contains("\"authenticated\":true")) {
+                        stopNativeAuthCompletionWatcher();
+                        authManager.persistEngineCredentialsBlocking();
+                        mainHandler.post(() -> {
+                            latestAuthStatusJson = statusJson;
+                            if (engineService != null) {
+                                engineService.updateCachedAuthStatus(statusJson);
+                            }
+                            pushAuthStatusToWeb(statusJson);
+                        });
+                    }
+                } catch (Throwable ignored) {
+                }
+            });
         } else if (requestCode == UpdateDownloader.REQ_UNKNOWN_SOURCES) {
             if (updateDownloader != null && updateDownloader.canRequestPackageInstalls() && updateDownloader.hasCachedApk()) {
                 updateDownloader.installCachedApk(this);
@@ -780,7 +799,7 @@ public final class MainActivity extends Activity {
                         if (uri != null && ("https".equalsIgnoreCase(uri.getScheme())
                                 || ("http".equalsIgnoreCase(uri.getScheme()) && isLoopbackHost(uri.getHost())))) {
                             try {
-                                authManager.launchAuthSheet(MainActivity.this, uri.toString(), null);
+                                authManager.launchAuthSheetForResult(MainActivity.this, uri.toString(), null, REQ_AUTH_CUSTOM_TAB);
                                 startNativeAuthCompletionWatcher();
                             } catch (Exception err) {
                                 String msg = err.getMessage() != null ? err.getMessage() : "Unable to open Google sign-in";
@@ -985,6 +1004,10 @@ public final class MainActivity extends Activity {
                             engineService.updateCachedAuthStatus(statusJson);
                         }
                         pushAuthStatusToWeb(statusJson);
+                        try {
+                            finishActivity(REQ_AUTH_CUSTOM_TAB);
+                        } catch (Exception ignored) {
+                        }
                         Intent bringToFront = new Intent(MainActivity.this, MainActivity.class);
                         bringToFront.addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP | Intent.FLAG_ACTIVITY_SINGLE_TOP);
                         try {
@@ -995,7 +1018,7 @@ public final class MainActivity extends Activity {
                 }
             } catch (Throwable ignored) {
             }
-        }, 1200L, 1200L, TimeUnit.MILLISECONDS);
+        }, 250L, 250L, TimeUnit.MILLISECONDS);
     }
 
     private synchronized void stopNativeAuthCompletionWatcher() {
@@ -1261,7 +1284,7 @@ public final class MainActivity extends Activity {
             runOnUiThread(() -> {
                 if (!isTrustedWebViewOrigin()) return;
                 try {
-                    authManager.launchAuthSheet(MainActivity.this, url, null);
+                    authManager.launchAuthSheetForResult(MainActivity.this, url, null, REQ_AUTH_CUSTOM_TAB);
                     startNativeAuthCompletionWatcher();
                 } catch (Exception err) {
                     String msg = err.getMessage() != null ? err.getMessage() : "Unable to launch Google sign-in";
@@ -1298,6 +1321,10 @@ public final class MainActivity extends Activity {
                     } catch (RuntimeException ignored) {
                     }
                 });
+                try {
+                    finishActivity(REQ_AUTH_CUSTOM_TAB);
+                } catch (Exception ignored) {
+                }
                 Intent bringToFront = new Intent(MainActivity.this, MainActivity.class);
                 bringToFront.addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP | Intent.FLAG_ACTIVITY_SINGLE_TOP);
                 try {
