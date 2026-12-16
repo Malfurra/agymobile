@@ -432,6 +432,15 @@ impl PtyManager {
                 "cannot launch shell inside private CodeDroid configuration directory".to_string(),
             ));
         }
+        // If Android scoped storage blocks listing the requested folder (e.g. before
+        // MANAGE_EXTERNAL_STORAGE is granted), fall back to the writable sandbox home
+        // so `ls` and tools work cleanly without Permission denied.
+        if std::fs::read_dir(&canonical).is_err() {
+            if std::fs::read_dir(&self.config.default_workspace_dir).is_ok() {
+                return Ok(self.config.default_workspace_dir.clone());
+            }
+            return Ok(self.config.home_dir.clone());
+        }
         Ok(canonical)
     }
 }

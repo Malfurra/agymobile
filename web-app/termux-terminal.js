@@ -972,16 +972,35 @@
       this._renderSessionList();
       this.schedulePaint();
 
-      // If Ubuntu rootfs is still unpacking/staged on first launch, trigger & wait cleanly
+      // If Ubuntu rootfs is still staging or unpacking on first launch, wait & trigger setup
+      // cleanly so Terminal always lands inside Ubuntu 24.04 LTS (`sudo apt`, `ls`, etc.).
       if (sess.shellMode !== 'host') {
-        const st = await this._refreshUbuntuStatus();
-        if (st && !st.ready && (st.tarball_present || st.state === 'extracting' || st.state === 'pending')) {
-          screen.write('\x1b[1;36m[*] Preparing Ubuntu 24.04 LTS (Noble Numbat) container...\x1b[0m\r\n');
-          this.schedulePaint();
-          try {
-            await this.apiFetch('/api/ubuntu/setup', { method: 'POST' });
-            await this._refreshUbuntuStatus();
-          } catch (_) {}
+        let st = await this._refreshUbuntuStatus();
+        if (st && !st.ready && st.proot_available) {
+          if (!st.tarball_present && st.state !== 'extracting') {
+            screen.write('\x1b[1;36m[*] Staging Ubuntu 24.04 LTS (Noble Numbat) archive...\x1b[0m\r\n');
+            this.schedulePaint();
+            for (let attempt = 0; attempt < 24; attempt++) {
+              await new Promise((r) => window.setTimeout(r, 600));
+              st = await this._refreshUbuntuStatus();
+              if (!st || st.ready || st.tarball_present || st.state === 'extracting') break;
+            }
+          }
+          if (st && !st.ready && (st.tarball_present || st.state === 'extracting' || st.state === 'pending')) {
+            screen.write('\x1b[1;36m[*] Extracting Ubuntu 24.04 LTS rootfs (first run only, ~10s)...\x1b[0m\r\n');
+            this.schedulePaint();
+            try {
+              const setupResp = await this.apiFetch('/api/ubuntu/setup', { method: 'POST' });
+              const setupData = await setupResp.json().catch(() => ({}));
+              st = await this._refreshUbuntuStatus();
+              if (st && st.ready) {
+                screen.write('\x1b[1;32m[OK] Ubuntu 24.04 LTS ready!\x1b[0m\r\n\r\n');
+              } else if (setupData && (setupData.error || setupData.message)) {
+                screen.write('\x1b[1;33m[Note] ' + String(setupData.error || setupData.message) + '\x1b[0m\r\n');
+              }
+              this.schedulePaint();
+            } catch (_) {}
+          }
         }
       }
 

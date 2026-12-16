@@ -32,6 +32,7 @@ const LITE_TERMUX_PACKAGES = [
   'tar',
   'gzip',
   'xz-utils',
+  'liblzma',
   'busybox',
   'libacl',
   'attr',
@@ -66,7 +67,6 @@ const FULL_TERMUX_PACKAGES = [
   'libsqlite',
   'libffi',
   'libbz2',
-  'liblzma',
   'libcrypt',
   'gdbm',
 ];
@@ -298,23 +298,37 @@ function stripElfUnneeded(stripTool, filePath) {
 
 function compressFileXz(srcPath, dstPath, xzFilter) {
   const partPath = `${dstPath}.part`;
-  if (fs.existsSync(partPath)) fs.unlinkSync(partPath);
-  const args = ['-T0'];
-  if (xzFilter) args.push(xzFilter);
-  // 32 MiB dictionary gives near-optimal LZMA2 ratio on ARM64/x86_64 binaries
-  // while keeping decompression RAM capped at ~32 MiB on mobile devices.
-  args.push('--lzma2=preset=9e,dict=32MiB', '-c', srcPath);
-  const outFd = fs.openSync(partPath, 'w');
-  try {
-    const res = cp.spawnSync('xz', args, { stdio: ['ignore', outFd, 'inherit'] });
-    if (res.error) throw res.error;
-    if (res.status !== 0) throw new Error(`xz exited with status ${res.status}`);
-  } catch (err) {
-    fs.closeSync(outFd);
+  const runXz = (filterFlag) => {
     if (fs.existsSync(partPath)) fs.unlinkSync(partPath);
-    throw err;
+    const args = ['-T0'];
+    if (filterFlag) args.push(filterFlag);
+    // 32 MiB dictionary gives near-optimal LZMA2 ratio on ARM64/x86_64 binaries
+    // while keeping decompression RAM capped at ~32 MiB on mobile devices.
+    args.push('--lzma2=preset=9e,dict=32MiB', '-c', srcPath);
+    const outFd = fs.openSync(partPath, 'w');
+    let res;
+    try {
+      res = cp.spawnSync('xz', args, { stdio: ['ignore', outFd, 'pipe'] });
+    } finally {
+      fs.closeSync(outFd);
+    }
+    return res;
+  };
+
+  let res = runXz(xzFilter);
+  if ((res.error || res.status !== 0) && xzFilter) {
+    console.warn(`[warn] xz rejected ${xzFilter}, retrying without BCJ filter...`);
+    res = runXz(null);
   }
-  fs.closeSync(outFd);
+  if (res.error) {
+    if (fs.existsSync(partPath)) fs.unlinkSync(partPath);
+    throw res.error;
+  }
+  if (res.status !== 0) {
+    const errText = res.stderr ? res.stderr.toString('utf8').trim() : '';
+    if (fs.existsSync(partPath)) fs.unlinkSync(partPath);
+    throw new Error(`xz exited with status ${res.status}: ${errText}`);
+  }
   if (fs.existsSync(dstPath)) fs.unlinkSync(dstPath);
   fs.renameSync(partPath, dstPath);
 }

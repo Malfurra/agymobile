@@ -373,14 +373,35 @@ pub fn configure_ubuntu_rootfs(config: &EngineConfig) -> Result<()> {
         rootfs.join("etc"),
         rootfs.join("etc/apt/apt.conf.d"),
         rootfs.join("etc/profile.d"),
+        rootfs.join("etc/ssl/certs"),
         rootfs.join("usr/sbin"),
         rootfs.join("usr/local/bin"),
         rootfs.join("root"),
+        rootfs.join("root/workspace"),
         rootfs.join("tmp"),
+        rootfs.join("var/tmp"),
+        rootfs.join("var/cache/apt/archives/partial"),
+        rootfs.join("var/lib/apt/lists/partial"),
         rootfs.join("opt/singularity/bin"),
         rootfs.join("sdcard"),
     ] {
         fs::create_dir_all(&dir)?;
+    }
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        for tmp_like in [rootfs.join("tmp"), rootfs.join("var/tmp")] {
+            let _ = fs::set_permissions(&tmp_like, fs::Permissions::from_mode(0o1777));
+        }
+    }
+
+    // Seed CA certificates bundle from Singularity assets so HTTPS works inside Ubuntu
+    // immediately even before running `sudo apt install ca-certificates`.
+    let guest_ca = rootfs.join("etc/ssl/certs/ca-certificates.crt");
+    let host_ca = config.agy_runtime_dir.join("certs/ca-certificates.crt");
+    if !guest_ca.is_file() && host_ca.is_file() {
+        let _ = fs::copy(&host_ca, &guest_ca);
     }
 
     // 1. DNS + loopback hosts (Android does not ship /etc/resolv.conf).
@@ -410,10 +431,50 @@ pub fn configure_ubuntu_rootfs(config: &EngineConfig) -> Result<()> {
             "APT::Sandbox::User \"root\";\n",
             "DPkg::Options { \"--force-unsafe-io\"; };\n",
             "Acquire::Retries \"3\";\n",
-            "Acquire::http::Timeout \"20\";\n"
+            "Acquire::http::Timeout \"25\";\n",
+            "Acquire::https::Timeout \"25\";\n",
+            "Acquire::Check-Valid-Until \"false\";\n"
         )
         .as_bytes(),
         0o644,
+    )?;
+
+    // 2b. PRoot-safe `sudo` shim in `/usr/local/bin/sudo` (takes priority over `/usr/bin/sudo`
+    // which otherwise fails under non-root Android PRoot due to `nosuid` mount flags).
+    write_file_atomic(
+        &rootfs.join("usr/local/bin/sudo"),
+        concat!(
+            "#!/bin/bash\n",
+            "while [ $# -gt 0 ]; do\n",
+            "  case \"$1\" in\n",
+            "    -i|-s)\n",
+            "      shift\n",
+            "      if [ $# -eq 0 ]; then exec /bin/bash --login; fi\n",
+            "      ;;\n",
+            "    -u|-g|-C|-p|-t|-r|-h)\n",
+            "      shift 2 2>/dev/null || shift\n",
+            "      ;;\n",
+            "    -E|-H|-S|-n|-k|-K|-A|-b|-P|-v|-l)\n",
+            "      shift\n",
+            "      ;;\n",
+            "    --)\n",
+            "      shift; break\n",
+            "      ;;\n",
+            "    -*)\n",
+            "      shift\n",
+            "      ;;\n",
+            "    *)\n",
+            "      break\n",
+            "      ;;\n",
+            "  esac\n",
+            "done\n",
+            "if [ $# -eq 0 ]; then\n",
+            "  exec /bin/bash --login\n",
+            "fi\n",
+            "exec \"$@\"\n"
+        )
+        .as_bytes(),
+        0o755,
     )?;
 
     // 3. Prevent dpkg postinst scripts from attempting to start systemd services.
@@ -503,7 +564,7 @@ pub fn configure_ubuntu_rootfs(config: &EngineConfig) -> Result<()> {
         "    export SINGULARITY_MOTD_SHOWN=1\n",
         "    printf '\\033[1;37mWelcome to Ubuntu 24.04 LTS (Noble Numbat)\\033[0m\\n'\n",
         "    printf '\\033[0;90mSingularity Termux Shell · PRoot Linux container\\033[0m\\n'\n",
-        "    printf '\\033[0;37m * Install any Ubuntu package: \\033[1;36mapt update && apt install <pkg>\\033[0m\\n'\n",
+        "    printf '\\033[0;37m * Install any Ubuntu package: \\033[1;36msudo apt update && sudo apt install <pkg>\\033[0m\\n'\n",
         "    printf '\\033[0;37m * Full dev bundle (git/python/node/gcc/vim): \\033[1;36mubuntu-devtools\\033[0m\\n\\n'\n",
         "  fi\n",
         "fi\n"
@@ -595,25 +656,33 @@ pub fn build_ubuntu_proot_launch(
     // Bind default workspace and requested cwd at their exact paths so paths stay 1:1
     // across Singularity Agent, Files, Localhost Preview, and Ubuntu 24.04 Terminal.
     let ws = &config.default_workspace_dir;
-    if ws.is_dir() {
+    let ws_readable = ws.is_dir() && fs::read_dir(ws).is_ok();
+    if ws_readable {
         let ws_s = ws.to_string_lossy().into_owned();
         args.push("-b".to_string());
         args.push(format!("{ws_s}:{ws_s}"));
+        args.push("-b".to_string());
+        args.push(format!("{ws_s}:/root/workspace"));
     }
-    if cwd.is_dir() && cwd != ws {
+    let cwd_readable = cwd.is_dir() && fs::read_dir(cwd).is_ok();
+    if cwd_readable && cwd != ws {
         let cwd_s = cwd.to_string_lossy().into_owned();
         args.push("-b".to_string());
         args.push(format!("{cwd_s}:{cwd_s}"));
     }
 
     let sdcard = Path::new("/storage/emulated/0");
-    if sdcard.is_dir() {
+    if sdcard.is_dir() && fs::read_dir(sdcard).is_ok() {
         args.push("-b".to_string());
         args.push("/storage/emulated/0:/sdcard".to_string());
+        args.push("-b".to_string());
+        args.push("/storage/emulated/0:/storage/emulated/0".to_string());
     }
 
-    let guest_cwd = if cwd.is_dir() {
+    let guest_cwd = if cwd_readable {
         cwd.to_string_lossy().into_owned()
+    } else if ws_readable {
+        ws.to_string_lossy().into_owned()
     } else {
         "/root".to_string()
     };
@@ -719,6 +788,7 @@ mod tests {
             .join("etc/apt/apt.conf.d/99singularity-proot")
             .is_file());
         assert!(cfg.ubuntu_rootfs_dir.join("usr/sbin/policy-rc.d").is_file());
+        assert!(cfg.ubuntu_rootfs_dir.join("usr/local/bin/sudo").is_file());
         assert!(cfg.ubuntu_rootfs_dir.join("usr/local/bin/ubuntu-devtools").is_file());
         assert!(cfg.ubuntu_proc_dir.join("stat").is_file());
 
