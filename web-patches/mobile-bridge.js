@@ -10,6 +10,7 @@
   let inMemoryToken = null;
   let activeWorkspace = (window.__CODEDROID_CONFIG__ && window.__CODEDROID_CONFIG__.workspace) || '';
   let pendingFilePickerResolve = null;
+  const inspectorPending = new Map();
 
   (function captureInitialQueryParams() {
     try {
@@ -401,6 +402,109 @@
         cancelable: true,
         detail: { path, workspace: workspace || activeWorkspace }
       }));
+    },
+    startInAppUpdate(apkUrl, version, expectedSizeBytes) {
+      if (window.AndroidHost && typeof window.AndroidHost.startInAppUpdate === 'function') {
+        window.AndroidHost.startInAppUpdate(String(apkUrl || ''), String(version || ''), Number(expectedSizeBytes || 0));
+        return true;
+      }
+      if (window.AndroidHost && typeof window.AndroidHost.downloadAndInstallUpdate === 'function') {
+        window.AndroidHost.downloadAndInstallUpdate(String(apkUrl || ''), String(version || ''));
+        return true;
+      }
+      return false;
+    },
+    cancelUpdateDownload() {
+      if (window.AndroidHost && typeof window.AndroidHost.cancelUpdateDownload === 'function') {
+        window.AndroidHost.cancelUpdateDownload();
+      }
+    },
+    installDownloadedUpdate() {
+      if (window.AndroidHost && typeof window.AndroidHost.installDownloadedUpdate === 'function') {
+        window.AndroidHost.installDownloadedUpdate();
+      }
+    },
+    openUnknownSourcesSettings() {
+      if (window.AndroidHost && typeof window.AndroidHost.openUnknownSourcesSettings === 'function') {
+        window.AndroidHost.openUnknownSourcesSettings();
+      }
+    },
+    onUpdateProgress(payload) {
+      let detail = payload;
+      if (typeof payload === 'string') {
+        try {
+          detail = JSON.parse(payload);
+        } catch (_) {
+          detail = { status: 'error', message: payload };
+        }
+      }
+      window.dispatchEvent(new CustomEvent('codedroid:update-progress', { detail: detail || {} }));
+    },
+    listInstalledApps(includeSystem, forceRefresh) {
+      if (!window.AndroidHost || typeof window.AndroidHost.listInstalledAppsAsync !== 'function') {
+        return Promise.resolve({ ok: false, message: 'Inspector aplikasi hanya tersedia di Android.', apps: [] });
+      }
+      const reqId = 'apps-' + Date.now() + '-' + Math.random().toString(36).slice(2, 8);
+      return new Promise((resolve) => {
+        inspectorPending.set(reqId, resolve);
+        window.setTimeout(() => {
+          if (inspectorPending.has(reqId)) {
+            inspectorPending.delete(reqId);
+            resolve({ ok: false, message: 'Timeout memuat daftar aplikasi.', apps: [] });
+          }
+        }, 12000);
+        try {
+          window.AndroidHost.listInstalledAppsAsync(reqId, Boolean(includeSystem), Boolean(forceRefresh));
+        } catch (err) {
+          inspectorPending.delete(reqId);
+          resolve({ ok: false, message: err.message || 'Gagal membaca daftar aplikasi.', apps: [] });
+        }
+      });
+    },
+    getAppDetails(packageName) {
+      if (!window.AndroidHost || typeof window.AndroidHost.getAppDetailsAsync !== 'function') {
+        return Promise.resolve({ ok: false, message: 'Inspector aplikasi hanya tersedia di Android.' });
+      }
+      const reqId = 'appd-' + Date.now() + '-' + Math.random().toString(36).slice(2, 8);
+      return new Promise((resolve) => {
+        inspectorPending.set(reqId, resolve);
+        window.setTimeout(() => {
+          if (inspectorPending.has(reqId)) {
+            inspectorPending.delete(reqId);
+            resolve({ ok: false, message: 'Timeout membaca detail aplikasi.' });
+          }
+        }, 10000);
+        try {
+          window.AndroidHost.getAppDetailsAsync(reqId, String(packageName || ''));
+        } catch (err) {
+          inspectorPending.delete(reqId);
+          resolve({ ok: false, message: err.message || 'Gagal membaca detail aplikasi.' });
+        }
+      });
+    },
+    onInspectorResponse(reqId, payload) {
+      const resolve = inspectorPending.get(reqId);
+      if (!resolve) return;
+      inspectorPending.delete(reqId);
+      let parsed = payload;
+      if (typeof payload === 'string') {
+        try {
+          parsed = JSON.parse(payload);
+        } catch (_) {
+          parsed = { ok: false, message: 'Invalid inspector JSON' };
+        }
+      }
+      resolve(parsed || { ok: false, message: 'Empty inspector response' });
+    },
+    getDeviceOverview() {
+      if (!window.AndroidHost || typeof window.AndroidHost.getDeviceOverview !== 'function') {
+        return { ok: false, message: 'Device inspector hanya tersedia di Android.' };
+      }
+      try {
+        return JSON.parse(window.AndroidHost.getDeviceOverview() || '{}');
+      } catch (_) {
+        return { ok: false, message: 'Gagal membaca info perangkat.' };
+      }
     }
   };
 

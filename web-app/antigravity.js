@@ -221,7 +221,7 @@
     activeLastSeq: 0,
     wsReconnectCount: 0,
     wsReconnectTimer: null,
-    mention: { active: false, start: 0, end: 0, query: '', items: [], index: 0, timer: null, controller: null },
+    mention: { active: false, start: 0, end: 0, query: '', scope: 'workspace', isAbsPath: false, items: [], index: 0, timer: null, controller: null },
     slash: { active: false, query: '', items: [], index: 0 },
     activePopover: null,
     activeSubPopover: null, // null | 'effort' | 'usage'
@@ -242,6 +242,32 @@
     streamPendingScroll: false,
     // App update state
     updateInfo: null,
+    updateDownload: {
+      active: false,
+      modalOpen: false,
+      status: 'idle',
+      version: '',
+      fileName: '',
+      downloadedBytes: 0,
+      totalBytes: 0,
+      percent: 0,
+      speedBps: 0,
+      etaSeconds: -1,
+      hasCachedApk: false,
+      canInstall: true,
+      message: ''
+    },
+    // Installed apps inspector state
+    apps: {
+      loaded: false,
+      loading: false,
+      includeSystem: false,
+      query: '',
+      total: 0,
+      list: [],
+      allCache: null,
+      error: null
+    },
     lastPortPollMs: 0,
     // Localhost & Preview state
     detectedPorts: [],
@@ -395,7 +421,26 @@
     if (!Number.isFinite(n) || n <= 0) return '';
     if (n < 1024) return n + ' B';
     if (n < 1024 * 1024) return (n / 1024).toFixed(1) + ' KB';
-    return (n / (1024 * 1024)).toFixed(1) + ' MB';
+    if (n < 1024 * 1024 * 1024) return (n / (1024 * 1024)).toFixed(1) + ' MB';
+    return (n / (1024 * 1024 * 1024)).toFixed(2) + ' GB';
+  }
+
+  function formatSpeed(bps) {
+    const n = Number(bps || 0);
+    if (!Number.isFinite(n) || n <= 0) return '—';
+    if (n < 1024) return Math.round(n) + ' B/s';
+    if (n < 1024 * 1024) return (n / 1024).toFixed(1) + ' KB/s';
+    return (n / (1024 * 1024)).toFixed(2) + ' MB/s';
+  }
+
+  function formatEta(secs) {
+    const n = Number(secs);
+    if (!Number.isFinite(n) || n < 0) return '—';
+    if (n === 0) return 'Done';
+    if (n < 60) return '~' + Math.ceil(n) + 's';
+    const m = Math.floor(n / 60);
+    const s = Math.ceil(n % 60);
+    return '~' + m + 'm ' + (s > 0 ? (s + 's') : '');
   }
 
   function stripAnsiLite(str) {
@@ -833,6 +878,7 @@
     els.btnStorage = id('agy-btn-storage');
     els.sbPortDot = id('agy-sb-port-dot');
     els.sbFilesCount = id('agy-sb-files-count');
+    els.navApps = id('agy-nav-apps');
     els.sbSearch = id('agy-sb-search');
     els.sbThreads = id('agy-sb-threads');
     els.sbUpdateBtn = id('agy-sb-update-btn');
@@ -923,14 +969,25 @@
     els.prevConsoleClear = id('agy-prev-console-clear');
 
     els.filesTabTree = id('agy-files-tab-tree');
+    els.filesTabApps = id('agy-files-tab-apps');
     els.filesTabChanges = id('agy-files-tab-changes');
     els.filesNewBtn = id('agy-files-new-btn');
     els.filesRefreshBtn = id('agy-files-refresh-btn');
     els.filesTreeView = id('agy-files-tree-view');
+    els.filesRoots = id('agy-files-roots');
+    els.filesJumpPath = id('agy-files-jump-path');
+    els.filesDeviceInfo = id('agy-files-device-info');
+    els.filesAppsView = id('agy-files-apps-view');
+    els.appsSearch = id('agy-apps-search');
+    els.appsToggleSys = id('agy-apps-toggle-sys');
+    els.appsRefresh = id('agy-apps-refresh');
+    els.appsMeta = id('agy-apps-meta');
+    els.appsList = id('agy-apps-list');
     els.filesEditorView = id('agy-files-editor-view');
     els.filesChangesView = id('agy-files-changes-view');
     els.filesUp = id('agy-files-up');
     els.filesCwd = id('agy-files-cwd');
+    els.filesTagCwd = id('agy-files-tag-cwd');
     els.fileList = id('agy-file-list');
     els.changesList = id('agy-changes-list');
     els.editorBack = id('agy-editor-back');
@@ -1935,6 +1992,7 @@
     els.modalRoot.classList.remove('is-open');
     els.modalRoot.innerHTML = '';
     state.currentDiff = null;
+    state.updateDownload.modalOpen = false;
   }
 
   /* =========================================================================
@@ -2025,8 +2083,10 @@
     showPrimaryPopover(
       '<div class="agy-pop-head"><span>Add Context</span></div>' +
       '<button type="button" class="agy-pop-item" data-attach-act="workspace"><span class="agy-pop-main"><span class="agy-pop-title">Workspace Files &amp; Folders</span><span class="agy-pop-sub">Pilih file/folder dari proyek aktif</span></span><span class="agy-chip-badge">DIR</span></button>' +
-      '<button type="button" class="agy-pop-item" data-attach-act="system"><span class="agy-pop-main"><span class="agy-pop-title">Upload Any File (*/*)</span><span class="agy-pop-sub">Gambar, PDF, kode, JSON, log, ZIP</span></span><span class="agy-chip-badge">FILE</span></button>' +
-      '<button type="button" class="agy-pop-item" data-attach-act="storage"><span class="agy-pop-main"><span class="agy-pop-title">Internal Storage</span><span class="agy-pop-sub">/storage/emulated/0</span></span><span class="agy-chip-badge">SD</span></button>' +
+      '<button type="button" class="agy-pop-item" data-attach-act="storage"><span class="agy-pop-main"><span class="agy-pop-title">Phone Storage (/sdcard)</span><span class="agy-pop-sub">Jelajahi seluruh file internal /storage/emulated/0</span></span><span class="agy-chip-badge">SD</span></button>' +
+      '<button type="button" class="agy-pop-item" data-attach-act="root"><span class="agy-pop-main"><span class="agy-pop-title">Device Root (/)</span><span class="agy-pop-sub">/storage, /system, /vendor, /etc, /proc</span></span><span class="agy-chip-badge">FS</span></button>' +
+      '<button type="button" class="agy-pop-item" data-attach-act="apps"><span class="agy-pop-main"><span class="agy-pop-title">Installed Apps &amp; APKs</span><span class="agy-pop-sub">Lihat semua aplikasi terpasang &amp; tag info/APK</span></span><span class="agy-chip-badge">APPS</span></button>' +
+      '<button type="button" class="agy-pop-item" data-attach-act="system"><span class="agy-pop-main"><span class="agy-pop-title">System File Picker (*/*)</span><span class="agy-pop-sub">Gambar, PDF, APK, kode, JSON, log, ZIP</span></span><span class="agy-chip-badge">FILE</span></button>' +
       '<button type="button" class="agy-pop-item" data-attach-act="terminal"><span class="agy-pop-main"><span class="agy-pop-title">Last Terminal Output</span><span class="agy-pop-sub">Lampirkan log terminal Ubuntu terakhir</span></span><span class="agy-chip-badge">TERM</span></button>'
     );
   }
@@ -2156,22 +2216,75 @@
     );
   }
 
+  function renderMentionScopesBar() {
+    const activeScope = state.mention.isAbsPath ? 'root' : state.mention.scope;
+    const scopes = [
+      ['workspace', 'Workspace'],
+      ['sdcard', '/sdcard'],
+      ['root', 'Root /'],
+      ['apps', 'Apps']
+    ];
+    return (
+      '<div class="agy-mention-scopes">' +
+        scopes.map(([idKey, label]) =>
+          '<button type="button" class="agy-scope-pill' + (activeScope === idKey ? ' is-active' : '') + '" data-mention-scope="' + idKey + '">' + label + '</button>'
+        ).join('') +
+      '</div>'
+    );
+  }
+
   function renderMentionPopover() {
     closeAccountMenu();
     hideSubPopover();
     state.activePopover = 'mention';
+    const scopeBar = renderMentionScopesBar();
+    const isAppsMode = !state.mention.isAbsPath && state.mention.scope === 'apps';
+    const isDeviceMode = state.mention.isAbsPath || state.mention.scope === 'sdcard' || state.mention.scope === 'root';
+
     if (state.mention.items.length === 0) {
-      showPrimaryPopover('<div class="agy-pop-head"><span>No files match @' + escapeHtml(state.mention.query) + '</span></div>');
+      const hint = isAppsMode
+        ? 'Tidak ada aplikasi yang cocok dengan "' + escapeHtml(state.mention.query.replace(/^app:/i, '')) + '"'
+        : 'Tidak ada file cocok untuk @' + escapeHtml(state.mention.query || '') + ' — coba ketik @/sdcard/ atau @/system/';
+      showPrimaryPopover(scopeBar + '<div class="agy-pop-head"><span>' + hint + '</span></div>');
       return;
     }
+
+    if (isAppsMode) {
+      showPrimaryPopover(
+        scopeBar +
+        '<div class="agy-pop-head"><span>Tag Installed App or APK</span></div>' +
+        state.mention.items.map((app, idx) =>
+          '<div class="agy-mention-row">' +
+            '<button type="button" class="agy-pop-item' + (idx === state.mention.index ? ' is-selected' : '') + '" data-mention-idx="' + idx + '">' +
+              '<span class="agy-pop-main">' +
+                '<span class="agy-pop-title">' + escapeHtml(app.name || app.package_name) + '</span>' +
+                '<span class="agy-pop-sub">' + escapeHtml(app.package_name) + (app.apk_size_bytes ? (' · ' + formatBytes(app.apk_size_bytes)) : '') + '</span>' +
+              '</span>' +
+              '<span class="agy-chip-badge">' + (app.is_system ? 'SYS' : 'APP') + '</span>' +
+            '</button>' +
+            (app.apk_path ? '<button type="button" class="agy-mention-tag-btn" data-mention-apk-idx="' + idx + '" title="Tag APK path">APK</button>' : '') +
+          '</div>'
+        ).join('')
+      );
+      return;
+    }
+
     showPrimaryPopover(
-      '<div class="agy-pop-head"><span>Mention File or Folder</span></div>' +
-      state.mention.items.map((item, idx) =>
-        '<button type="button" class="agy-pop-item' + (idx === state.mention.index ? ' is-selected' : '') + '" data-mention-idx="' + idx + '">' +
-          '<span class="agy-pop-main"><span class="agy-pop-title">' + escapeHtml(item.name) + '</span><span class="agy-pop-sub">' + escapeHtml(item.relative_path) + '</span></span>' +
-          '<span class="agy-chip-badge">' + escapeHtml(item.badge || (item.is_dir ? 'DIR' : 'FILE')) + '</span>' +
-        '</button>'
-      ).join('')
+      scopeBar +
+      '<div class="agy-pop-head"><span>' + (isDeviceMode ? 'Device Path (ketuk folder untuk buka, @ untuk tag)' : 'Mention File or Folder') + '</span></div>' +
+      state.mention.items.map((item, idx) => {
+        const canDrill = Boolean(item.is_dir && isDeviceMode);
+        return (
+          '<div class="agy-mention-row">' +
+            '<button type="button" class="agy-pop-item' + (idx === state.mention.index ? ' is-selected' : '') + '" ' +
+              (canDrill ? ('data-mention-drill="' + idx + '"') : ('data-mention-idx="' + idx + '"')) + '>' +
+              '<span class="agy-pop-main"><span class="agy-pop-title">' + escapeHtml(item.name) + (canDrill ? '/' : '') + '</span><span class="agy-pop-sub">' + escapeHtml(item.relative_path) + '</span></span>' +
+              '<span class="agy-chip-badge">' + escapeHtml(item.badge || (item.is_dir ? 'DIR' : 'FILE')) + '</span>' +
+            '</button>' +
+            (canDrill ? '<button type="button" class="agy-mention-tag-btn" data-mention-idx="' + idx + '" title="Tag folder path">@</button>' : '') +
+          '</div>'
+        );
+      }).join('')
     );
   }
 
@@ -2211,28 +2324,111 @@
     }
     if (state.activePopover === 'slash') closePopover();
 
-    const m = before.match(/(^|[\s(])@([^\s@]{0,80})$/);
+    const m = before.match(/(^|[\s(])@([^\s@]{0,200})$/);
     if (!m) {
       if (state.activePopover === 'mention') closePopover();
       return;
     }
+    const rawQ = m[2];
     state.mention.active = true;
-    state.mention.query = m[2];
-    state.mention.start = caret - m[2].length - 1;
+    state.mention.query = rawQ;
+    state.mention.isAbsPath = rawQ.startsWith('/') || rawQ.startsWith('~/');
+    if (/^app:/i.test(rawQ)) {
+      state.mention.scope = 'apps';
+      state.mention.isAbsPath = false;
+    }
+    state.mention.start = caret - rawQ.length - 1;
     state.mention.end = caret;
     state.mention.index = 0;
     clearTimeout(state.mention.timer);
-    state.mention.timer = window.setTimeout(() => fetchMentionCandidates(m[2]), 130);
+    state.mention.timer = window.setTimeout(() => fetchMentionCandidates(rawQ), 110);
+  }
+
+  function switchMentionScope(nextScope) {
+    if (!['workspace', 'sdcard', 'root', 'apps'].includes(nextScope)) return;
+    state.mention.scope = nextScope;
+    const v = els.prompt.value;
+    if (nextScope === 'root') {
+      const rep = '@/';
+      els.prompt.value = v.slice(0, state.mention.start) + rep + v.slice(state.mention.end);
+      els.prompt.selectionStart = els.prompt.selectionEnd = state.mention.start + rep.length;
+      state.mention.query = '/';
+      state.mention.end = state.mention.start + rep.length;
+      state.mention.isAbsPath = true;
+    } else if (nextScope === 'sdcard') {
+      const rep = '@/storage/emulated/0/';
+      els.prompt.value = v.slice(0, state.mention.start) + rep + v.slice(state.mention.end);
+      els.prompt.selectionStart = els.prompt.selectionEnd = state.mention.start + rep.length;
+      state.mention.query = '/storage/emulated/0/';
+      state.mention.end = state.mention.start + rep.length;
+      state.mention.isAbsPath = true;
+    } else {
+      if (state.mention.isAbsPath) {
+        els.prompt.value = v.slice(0, state.mention.start) + '@' + v.slice(state.mention.end);
+        els.prompt.selectionStart = els.prompt.selectionEnd = state.mention.start + 1;
+        state.mention.query = '';
+        state.mention.end = state.mention.start + 1;
+        state.mention.isAbsPath = false;
+      }
+    }
+    autoSizeTextarea();
+    fetchMentionCandidates(state.mention.query);
+    els.prompt.focus();
+  }
+
+  function drillMentionDir(idx) {
+    const item = state.mention.items[idx];
+    if (!item || !item.path) return;
+    const clean = String(item.path).replace(/\/+$/, '') + '/';
+    const rep = '@' + clean;
+    const v = els.prompt.value;
+    els.prompt.value = v.slice(0, state.mention.start) + rep + v.slice(state.mention.end);
+    const nextCaret = state.mention.start + rep.length;
+    els.prompt.selectionStart = els.prompt.selectionEnd = nextCaret;
+    state.mention.query = clean;
+    state.mention.end = nextCaret;
+    state.mention.isAbsPath = true;
+    autoSizeTextarea();
+    fetchMentionCandidates(clean);
+    els.prompt.focus();
   }
 
   async function fetchMentionCandidates(query) {
+    if (!state.mention.isAbsPath && state.mention.scope === 'apps') {
+      const needle = String(query || '').replace(/^app:/i, '').trim().toLowerCase();
+      let list = state.apps.allCache;
+      if (!Array.isArray(list)) {
+        const b = bridge();
+        if (b && typeof b.listInstalledApps === 'function') {
+          const res = await b.listInstalledApps(true, false);
+          if (res && res.ok && Array.isArray(res.apps)) {
+            state.apps.allCache = res.apps;
+            list = res.apps;
+          }
+        }
+      }
+      if (!state.mention.active) return;
+      const filtered = (Array.isArray(list) ? list : []).filter((a) => {
+        if (!needle) return true;
+        return String(a.name || '').toLowerCase().includes(needle)
+          || String(a.package_name || '').toLowerCase().includes(needle);
+      }).slice(0, 30);
+      state.mention.items = filtered;
+      state.mention.index = 0;
+      renderMentionPopover();
+      return;
+    }
+
     if (state.mention.controller) state.mention.controller.abort();
     const ctrl = new AbortController();
     state.mention.controller = ctrl;
     try {
-      const params = new URLSearchParams({ q: query, limit: '25' });
+      const params = new URLSearchParams({ q: query, limit: '30' });
       const ws = getWorkspace();
       if (ws) params.set('workspace', ws);
+      if (!state.mention.isAbsPath && state.mention.scope && state.mention.scope !== 'workspace') {
+        params.set('scope', state.mention.scope);
+      }
       const resp = await apiFetch('/api/agent/files?' + params.toString(), { method: 'GET', signal: ctrl.signal });
       if (!resp.ok || !state.mention.active) return;
       const items = await resp.json();
@@ -2242,15 +2438,24 @@
     } catch (_) {}
   }
 
-  async function acceptMention(idx) {
+  async function acceptMention(idx, attachApkOnly) {
     const item = state.mention.items[idx];
     if (!item) return;
+    const isAppsMode = !state.mention.isAbsPath && state.mention.scope === 'apps';
     const v = els.prompt.value;
     els.prompt.value = v.slice(0, state.mention.start) + v.slice(state.mention.end);
     els.prompt.selectionStart = els.prompt.selectionEnd = state.mention.start;
     autoSizeTextarea();
     closePopover();
-    await addAttachmentPaths([item.path]);
+    if (isAppsMode) {
+      if (attachApkOnly && item.apk_path) {
+        await addAttachmentPaths([item.apk_path]);
+      } else {
+        await attachAppMetadataContext(item.package_name, item);
+      }
+    } else {
+      await addAttachmentPaths([item.path]);
+    }
     els.prompt.focus();
   }
 
@@ -2316,6 +2521,41 @@
     } catch (err) {
       showToast('Gagal memeriksa file: ' + err.message, true);
     }
+  }
+
+  async function attachTextContext(filename, content, badge) {
+    try {
+      const resp = await apiFetch('/api/agent/attach-text', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ filename, content, badge })
+      });
+      const data = await resp.json().catch(() => ({}));
+      if (!resp.ok || !data.path) {
+        showToast(data.message || 'Gagal melampirkan konteks.', true);
+        return false;
+      }
+      if (!state.attachments.some((a) => a.path === data.path)) {
+        state.attachments.push(data);
+      }
+      renderChips();
+      showToast('Konteks ' + data.display_name + ' ditag ke prompt.', false);
+      return true;
+    } catch (err) {
+      showToast('Gagal melampirkan konteks: ' + err.message, true);
+      return false;
+    }
+  }
+
+  async function attachAppMetadataContext(packageName, fallbackObj) {
+    const b = bridge();
+    let appObj = fallbackObj || { package_name: packageName };
+    if (b && typeof b.getAppDetails === 'function' && packageName) {
+      const res = await b.getAppDetails(packageName);
+      if (res && res.ok && res.app) appObj = res.app;
+    }
+    const safePkg = String(appObj.package_name || packageName || 'app').replace(/[^A-Za-z0-9._-]/g, '_');
+    return attachTextContext('app-' + safePkg + '.json', JSON.stringify(appObj, null, 2), 'APP');
   }
 
   async function triggerExternalFilePicker() {
@@ -3181,12 +3421,27 @@
   }
 
   /* =========================================================================
-   * Files Explorer, Inline Editor & Changes/Diffs
+   * Files Explorer, Installed Apps Inspector, Inline Editor & Changes/Diffs
    * ========================================================================= */
+  function highlightActiveRootChip(dir) {
+    if (!els.filesRoots) return;
+    const clean = String(dir || '').replace(/\/+$/, '') || '/';
+    const ws = String(getWorkspace() || '').replace(/\/+$/, '');
+    els.filesRoots.querySelectorAll('[data-root-jump]').forEach((btn) => {
+      const target = btn.getAttribute('data-root-jump');
+      let match = false;
+      if (target === 'workspace') match = Boolean(ws && (clean === ws || clean.startsWith(ws + '/')));
+      else if (target === '/') match = clean === '/';
+      else match = clean === target || clean.startsWith(target + '/');
+      btn.classList.toggle('is-active', match);
+    });
+  }
+
   async function loadFilesDir(dir) {
     const target = dir || getWorkspace() || '/';
     state.filesCwd = target;
     els.filesCwd.textContent = target;
+    highlightActiveRootChip(target);
     els.fileList.innerHTML = '<div class="agy-note">Loading…</div>';
     try {
       const resp = await apiFetch('/api/fs/rpc', {
@@ -3196,7 +3451,16 @@
       });
       const data = await resp.json().catch(() => ({}));
       if (!resp.ok || !data.ok) {
-        els.fileList.innerHTML = '<div class="agy-note">' + escapeHtml(data.message || 'Folder tidak dapat dibaca.') + '</div>';
+        const msg = String(data.message || 'Folder tidak dapat dibaca.');
+        const isRestricted = /permission|denied|NoPermissions/i.test(msg) || /^\/data(\/data|\/user|\/system)?/i.test(target);
+        els.fileList.innerHTML =
+          '<div class="agy-note">' + escapeHtml(msg) + '</div>' +
+          (isRestricted
+            ? '<div class="agy-note" style="border:1px solid var(--agy-border);border-radius:8px;padding:10px;background:#141419;margin:4px">' +
+                'Android tanpa root melindungi direktori privat sistem/aplikasi lain (SELinux). ' +
+                'Anda tetap dapat menjelajahi seluruh <code>/storage/emulated/0</code>, <code>/storage</code>, berkas sistem terbaca (<code>/system</code>, <code>/etc</code>, <code>/proc</code>), serta melihat semua aplikasi &amp; APK di tab <strong>Apps</strong>.' +
+              '</div>'
+            : '');
         return;
       }
       const entries = (Array.isArray(data.result) ? data.result : []).sort((a, b) => {
@@ -3221,13 +3485,241 @@
               (!isDir ? '<span style="font-size:11px;color:var(--agy-fg-subtle)">' + escapeHtml(formatBytes(e.size)) + '</span>' : '') +
             '</button>' +
             (isHtml ? '<button type="button" class="agy-mini-btn is-accent" data-file-preview="' + escapeHtml(full) + '">View</button>' : '') +
-            '<button type="button" class="agy-mini-btn" data-file-attach="' + escapeHtml(full) + '" title="Attach to chat">+</button>' +
+            '<button type="button" class="agy-mini-btn" data-file-attach="' + escapeHtml(full) + '" title="Tag path ke prompt">@ Tag</button>' +
           '</div>'
         );
       }).join('');
     } catch (err) {
       els.fileList.innerHTML = '<div class="agy-note">' + escapeHtml(err.message) + '</div>';
     }
+  }
+
+  async function loadInstalledApps(forceRefresh) {
+    if (!els.appsList) return;
+    if (state.apps.loading) return;
+    const b = bridge();
+    if (!b || typeof b.listInstalledApps !== 'function') {
+      els.appsMeta.textContent = 'Inspector aplikasi hanya tersedia di APK Android.';
+      els.appsList.innerHTML = '<div class="agy-note">Buka Singularity di perangkat Android untuk melihat semua aplikasi terpasang.</div>';
+      return;
+    }
+    state.apps.loading = true;
+    els.appsMeta.textContent = 'Memindai aplikasi terpasang di perangkat…';
+    if (!state.apps.loaded || forceRefresh) {
+      els.appsList.innerHTML = '<div class="agy-note">Memuat daftar aplikasi…</div>';
+    }
+    try {
+      const res = await b.listInstalledApps(state.apps.includeSystem, Boolean(forceRefresh));
+      state.apps.loading = false;
+      if (!res || !res.ok) {
+        state.apps.error = (res && res.message) || 'Gagal memuat daftar aplikasi.';
+        els.appsMeta.textContent = state.apps.error;
+        els.appsList.innerHTML = '<div class="agy-note">' + escapeHtml(state.apps.error) + '</div>';
+        return;
+      }
+      state.apps.loaded = true;
+      state.apps.error = null;
+      state.apps.total = Number(res.total_installed || (res.apps ? res.apps.length : 0));
+      state.apps.list = Array.isArray(res.apps) ? res.apps : [];
+      if (state.apps.includeSystem) state.apps.allCache = state.apps.list;
+      renderInstalledAppsList();
+    } catch (err) {
+      state.apps.loading = false;
+      els.appsMeta.textContent = 'Error: ' + err.message;
+      els.appsList.innerHTML = '<div class="agy-note">' + escapeHtml(err.message) + '</div>';
+    }
+  }
+
+  function renderInstalledAppsList() {
+    if (!els.appsList) return;
+    const q = String(state.apps.query || '').trim().toLowerCase();
+    const filtered = state.apps.list.filter((app) => {
+      if (!q) return true;
+      return String(app.name || '').toLowerCase().includes(q)
+        || String(app.package_name || '').toLowerCase().includes(q);
+    });
+    els.appsMeta.textContent =
+      'Menampilkan ' + filtered.length + ' dari ' + state.apps.total + ' aplikasi terpasang'
+      + (state.apps.includeSystem ? ' (User + System)' : ' (User Apps)');
+    if (els.appsToggleSys) {
+      els.appsToggleSys.textContent = state.apps.includeSystem ? 'All' : 'User';
+      els.appsToggleSys.classList.toggle('is-active', state.apps.includeSystem);
+    }
+    if (filtered.length === 0) {
+      els.appsList.innerHTML = '<div class="agy-note">Tidak ada aplikasi yang cocok.</div>';
+      return;
+    }
+    const visible = filtered.slice(0, 180);
+    els.appsList.innerHTML = visible.map((app) => {
+      const pkg = escapeHtml(app.package_name);
+      const sizeStr = formatBytes(app.apk_size_bytes);
+      const badge = app.is_system ? 'SYS' : 'USER';
+      return (
+        '<div class="agy-app-row">' +
+          '<button type="button" class="agy-app-main" data-app-detail="' + pkg + '">' +
+            '<div class="agy-app-head">' +
+              '<span class="agy-chip-badge">' + badge + '</span>' +
+              '<span class="agy-app-title">' + escapeHtml(app.name || app.package_name) + '</span>' +
+              (sizeStr ? '<span style="font-size:10.5px;color:var(--agy-fg-subtle);flex-shrink:0">' + escapeHtml(sizeStr) + '</span>' : '') +
+            '</div>' +
+            '<span class="agy-app-pkg">' + pkg + (app.version_name ? (' · v' + escapeHtml(app.version_name)) : '') + '</span>' +
+          '</button>' +
+          '<div class="agy-app-actions">' +
+            (app.apk_path ? '<button type="button" class="agy-mini-btn" data-app-tag-apk="' + escapeHtml(app.apk_path) + '" title="Tag file APK ke prompt">APK</button>' : '') +
+            '<button type="button" class="agy-mini-btn" data-app-tag-info="' + pkg + '" title="Tag metadata aplikasi ke prompt">@ Tag</button>' +
+          '</div>' +
+        '</div>'
+      );
+    }).join('') + (filtered.length > visible.length
+      ? '<div class="agy-note">Ketik pencarian untuk memfilter ' + (filtered.length - visible.length) + ' aplikasi lainnya…</div>'
+      : '');
+  }
+
+  async function openAppDetailModal(packageName) {
+    state.updateDownload.modalOpen = false;
+    els.modalRoot.innerHTML =
+      '<div class="agy-modal">' +
+        '<div class="agy-modal-head"><span class="agy-modal-title">' + escapeHtml(packageName) + '</span>' +
+        '<button type="button" class="agy-icon-btn" data-close-modal="1">&#x2715;</button></div>' +
+        '<div class="agy-modal-body"><div class="agy-note">Memuat detail aplikasi…</div></div>' +
+      '</div>';
+    els.modalRoot.classList.add('is-open');
+
+    const b = bridge();
+    const res = (b && typeof b.getAppDetails === 'function') ? await b.getAppDetails(packageName) : null;
+    const body = els.modalRoot.querySelector('.agy-modal-body');
+    if (!body) return;
+    if (!res || !res.ok || !res.app) {
+      body.innerHTML = '<div class="agy-note">' + escapeHtml((res && res.message) || 'Detail aplikasi tidak tersedia.') + '</div>';
+      return;
+    }
+    const app = res.app;
+    const titleEl = els.modalRoot.querySelector('.agy-modal-title');
+    if (titleEl) titleEl.textContent = (app.name || app.package_name) + (app.version_name ? (' · v' + app.version_name) : '');
+
+    const perms = Array.isArray(app.permissions) ? app.permissions : [];
+    const splits = Array.isArray(app.split_apk_paths) ? app.split_apk_paths : [];
+    body.innerHTML =
+      '<div class="agy-usage-stack">' +
+        '<div class="agy-usage-group">' +
+          '<span class="agy-usage-group-title">PACKAGE METADATA</span>' +
+          '<div class="agy-device-kv">' +
+            '<div class="agy-device-kv-row"><span>Package</span><span>' + escapeHtml(app.package_name) + '</span></div>' +
+            '<div class="agy-device-kv-row"><span>Type</span><span>' + (app.is_system ? 'System App' : 'User App') + (app.enabled ? '' : ' (Disabled)') + '</span></div>' +
+            '<div class="agy-device-kv-row"><span>Version</span><span>' + escapeHtml((app.version_name || '—') + ' (' + (app.version_code || 0) + ')') + '</span></div>' +
+            '<div class="agy-device-kv-row"><span>SDK</span><span>min ' + escapeHtml(app.min_sdk) + ' / target ' + escapeHtml(app.target_sdk) + '</span></div>' +
+            '<div class="agy-device-kv-row"><span>APK Size</span><span>' + escapeHtml(formatBytes(app.apk_size_bytes) || '—') + '</span></div>' +
+            '<div class="agy-device-kv-row"><span>APK Path</span><span>' + escapeHtml(app.apk_path || '—') + '</span></div>' +
+            '<div class="agy-device-kv-row"><span>Data Dir</span><span>' + escapeHtml(app.data_dir || '—') + '</span></div>' +
+            (app.native_lib_dir ? '<div class="agy-device-kv-row"><span>Native Libs</span><span>' + escapeHtml(app.native_lib_dir) + '</span></div>' : '') +
+            '<div class="agy-device-kv-row"><span>Components</span><span>' + (app.activities_count || 0) + ' act · ' + (app.services_count || 0) + ' svc · ' + (app.receivers_count || 0) + ' rcv</span></div>' +
+          '</div>' +
+          '<div style="display:flex;flex-wrap:wrap;gap:8px;margin-top:6px">' +
+            '<button type="button" class="agy-mini-btn is-accent" id="agy-appm-tag-info">@ Tag Info ke Prompt</button>' +
+            (app.apk_path ? '<button type="button" class="agy-mini-btn" id="agy-appm-tag-apk">@ Tag File APK</button>' : '') +
+            (app.apk_path ? '<button type="button" class="agy-mini-btn" id="agy-appm-browse-apk">Buka Folder APK</button>' : '') +
+          '</div>' +
+        '</div>' +
+        (splits.length > 0
+          ? '<div class="agy-usage-group"><span class="agy-usage-group-title">SPLIT APKS (' + splits.length + ')</span><div class="agy-perm-list">' +
+              splits.map((sp) => '<span class="agy-perm-chip">' + escapeHtml(basename(sp)) + '</span>').join('') +
+            '</div></div>'
+          : '') +
+        '<div class="agy-usage-group">' +
+          '<span class="agy-usage-group-title">DECLARED PERMISSIONS (' + perms.length + ')</span>' +
+          (perms.length === 0
+            ? '<div class="agy-note" style="padding:2px 0">Tidak ada izin khusus.</div>'
+            : '<div class="agy-perm-list">' + perms.map((p) => '<span class="agy-perm-chip">' + escapeHtml(p.replace(/^android\.permission\./, '')) + '</span>').join('') + '</div>') +
+        '</div>' +
+      '</div>';
+
+    const btnInfo = document.getElementById('agy-appm-tag-info');
+    if (btnInfo) btnInfo.onclick = async () => { await attachTextContext('app-' + app.package_name + '.json', JSON.stringify(app, null, 2), 'APP'); closeModal(); };
+    const btnApk = document.getElementById('agy-appm-tag-apk');
+    if (btnApk) btnApk.onclick = async () => { await addAttachmentPaths([app.apk_path]); closeModal(); };
+    const btnBrowse = document.getElementById('agy-appm-browse-apk');
+    if (btnBrowse) btnBrowse.onclick = () => {
+      closeModal();
+      switchFilesSubTab('tree');
+      loadFilesDir(parentDir(app.apk_path));
+    };
+  }
+
+  function openDeviceOverviewModal() {
+    state.updateDownload.modalOpen = false;
+    const b = bridge();
+    const info = (b && typeof b.getDeviceOverview === 'function') ? b.getDeviceOverview() : null;
+    const volumes = (info && Array.isArray(info.storage_volumes)) ? info.storage_volumes : [];
+
+    els.modalRoot.innerHTML =
+      '<div class="agy-modal">' +
+        '<div class="agy-modal-head">' +
+          '<span class="agy-modal-title">Device &amp; Storage Inspector</span>' +
+          '<button type="button" class="agy-icon-btn" data-close-modal="1">&#x2715;</button>' +
+        '</div>' +
+        '<div class="agy-modal-body">' +
+          '<div class="agy-usage-stack">' +
+            (info && info.ok
+              ? '<div class="agy-usage-group">' +
+                  '<span class="agy-usage-group-title">DEVICE HARDWARE &amp; OS</span>' +
+                  '<div class="agy-device-kv">' +
+                    '<div class="agy-device-kv-row"><span>Device</span><span>' + escapeHtml((info.manufacturer || '') + ' ' + (info.model || '')) + '</span></div>' +
+                    '<div class="agy-device-kv-row"><span>Android</span><span>Android ' + escapeHtml(info.android_release) + ' (SDK ' + escapeHtml(info.sdk_int) + ')</span></div>' +
+                    '<div class="agy-device-kv-row"><span>CPU / ABI</span><span>' + escapeHtml((info.abis || []).join(', ')) + '</span></div>' +
+                    '<div class="agy-device-kv-row"><span>RAM</span><span>' + escapeHtml(formatBytes(info.ram_avail_bytes) + ' free / ' + formatBytes(info.ram_total_bytes)) + '</span></div>' +
+                    '<div class="agy-device-kv-row"><span>Storage</span><span>' + escapeHtml(formatBytes(info.storage_avail_bytes) + ' free / ' + formatBytes(info.storage_total_bytes)) + '</span></div>' +
+                    '<div class="agy-device-kv-row"><span>All Files Access</span><span>' + (info.all_files_access ? 'GRANTED' : 'NOT GRANTED') + '</span></div>' +
+                  '</div>' +
+                '</div>'
+              : '<div class="agy-note">Info perangkat native hanya tersedia di APK Android.</div>') +
+            (volumes.length > 0
+              ? '<div class="agy-usage-group"><span class="agy-usage-group-title">MOUNTED STORAGE VOLUMES</span>' +
+                  volumes.map((vol) =>
+                    '<div class="agy-file-row">' +
+                      '<button type="button" class="agy-file-open-btn" data-dev-browse="' + escapeHtml(vol.path) + '">' +
+                        '<span class="agy-chip-badge">VOL</span>' +
+                        '<span style="flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">' + escapeHtml(vol.name + ' (' + vol.path + ')') + '</span>' +
+                        (vol.avail_bytes ? '<span style="font-size:11px;color:var(--agy-fg-subtle)">' + escapeHtml(formatBytes(vol.avail_bytes) + ' free') + '</span>' : '') +
+                      '</button>' +
+                      '<button type="button" class="agy-mini-btn" data-dev-tag="' + escapeHtml(vol.path) + '">@ Tag</button>' +
+                    '</div>'
+                  ).join('') +
+                '</div>'
+              : '') +
+            '<div class="agy-usage-group">' +
+              '<span class="agy-usage-group-title">AKSES NON-ROOT ANDROID</span>' +
+              '<div class="agy-note" style="padding:2px 0;line-height:1.5">' +
+                'Singularity memakai izin resmi Android (<code>MANAGE_EXTERNAL_STORAGE</code> &amp; <code>QUERY_ALL_PACKAGES</code>) untuk menjelajahi dan men-tag seluruh file internal, SD/OTG, berkas sistem terbaca (<code>/system</code>, <code>/etc</code>, <code>/proc</code>), serta semua aplikasi &amp; APK terpasang. ' +
+                'Pada perangkat tanpa root, kernel &amp; SELinux Android tetap membatasi folder privat aplikasi lain (<code>/data/data/&lt;pkg&gt;</code>) kecuali perangkat di-root.' +
+              '</div>' +
+              '<div style="display:flex;flex-wrap:wrap;gap:8px;margin-top:4px">' +
+                (info && info.ok ? '<button type="button" class="agy-mini-btn is-accent" id="agy-dev-tag-json">@ Tag Device Info</button>' : '') +
+                (info && !info.all_files_access ? '<button type="button" class="agy-mini-btn" id="agy-dev-grant-storage">Grant All Files Access</button>' : '') +
+                '<button type="button" class="agy-mini-btn" id="agy-dev-open-apps">Buka Installed Apps</button>' +
+              '</div>' +
+            '</div>' +
+          '</div>' +
+        '</div>' +
+      '</div>';
+    els.modalRoot.classList.add('is-open');
+
+    const body = els.modalRoot.querySelector('.agy-modal-body');
+    if (body) {
+      body.onclick = (e) => {
+        const br = e.target.closest('[data-dev-browse]');
+        if (br) { closeModal(); switchFilesSubTab('tree'); loadFilesDir(br.getAttribute('data-dev-browse')); return; }
+        const tg = e.target.closest('[data-dev-tag]');
+        if (tg) { addAttachmentPaths([tg.getAttribute('data-dev-tag')]); closeModal(); }
+      };
+    }
+    const tagBtn = document.getElementById('agy-dev-tag-json');
+    if (tagBtn && info) tagBtn.onclick = async () => { await attachTextContext('device-overview.json', JSON.stringify(info, null, 2), 'DEV'); closeModal(); };
+    const grantBtn = document.getElementById('agy-dev-grant-storage');
+    if (grantBtn) grantBtn.onclick = () => {
+      if (window.AndroidHost && typeof window.AndroidHost.requestStorageAccess === 'function') window.AndroidHost.requestStorageAccess();
+    };
+    const appsBtn = document.getElementById('agy-dev-open-apps');
+    if (appsBtn) appsBtn.onclick = () => { closeModal(); setAuxOpen(true, 'files'); switchFilesSubTab('apps'); };
   }
 
   async function openFileInEditor(absPath) {
@@ -3246,6 +3738,7 @@
       els.editorFilename.textContent = basename(absPath);
       els.editorTextarea.value = (data.result && data.result.content) || '';
       els.filesTreeView.classList.add('is-hidden');
+      if (els.filesAppsView) els.filesAppsView.classList.add('is-hidden');
       els.filesChangesView.classList.add('is-hidden');
       els.filesEditorView.classList.remove('is-hidden');
     } catch (err) {
@@ -3294,11 +3787,14 @@
   function switchFilesSubTab(sub) {
     state.filesSubTab = sub;
     els.filesTabTree.classList.toggle('is-active', sub === 'tree');
+    if (els.filesTabApps) els.filesTabApps.classList.toggle('is-active', sub === 'apps');
     els.filesTabChanges.classList.toggle('is-active', sub === 'changes');
     els.filesEditorView.classList.add('is-hidden');
     els.filesTreeView.classList.toggle('is-hidden', sub !== 'tree');
+    if (els.filesAppsView) els.filesAppsView.classList.toggle('is-hidden', sub !== 'apps');
     els.filesChangesView.classList.toggle('is-hidden', sub !== 'changes');
     if (sub === 'changes') renderChangesList();
+    if (sub === 'apps' && !state.apps.loaded) loadInstalledApps(false);
   }
 
   async function openDiffModal(filePath) {
@@ -3672,9 +4168,11 @@
         '<div class="agy-path-bar" style="flex-wrap:wrap">' +
           '<button type="button" class="agy-mini-btn" id="agy-fb-up">.. Up</button>' +
           '<button type="button" class="agy-mini-btn" id="agy-fb-ws">Workspace</button>' +
-          '<button type="button" class="agy-mini-btn" id="agy-fb-sd">/storage/emulated/0</button>' +
+          '<button type="button" class="agy-mini-btn" id="agy-fb-sd">/sdcard</button>' +
+          '<button type="button" class="agy-mini-btn" id="agy-fb-st">/storage</button>' +
+          '<button type="button" class="agy-mini-btn" id="agy-fb-root">Root /</button>' +
           '<button type="button" class="agy-mini-btn" id="agy-fb-mkdir">+ Folder</button>' +
-          '<button type="button" class="agy-mini-btn is-accent" id="agy-fb-use">' + (isWorkspacePick ? 'Open This Folder' : '+ Attach Folder') + '</button>' +
+          '<button type="button" class="agy-mini-btn is-accent" id="agy-fb-use">' + (isWorkspacePick ? 'Open This Folder' : '+ Tag Folder') + '</button>' +
         '</div>' +
         '<div class="agy-path-bar"><span class="agy-path-text" id="agy-fb-path">' + escapeHtml(curDir) + '</span></div>' +
         '<div class="agy-modal-body" style="padding:8px" id="agy-fb-list"><div class="agy-note">Loading…</div></div>' +
@@ -3724,6 +4222,8 @@
     document.getElementById('agy-fb-up').onclick = () => load(parentDir(curDir));
     document.getElementById('agy-fb-ws').onclick = () => load(getWorkspace() || '/');
     document.getElementById('agy-fb-sd').onclick = () => load('/storage/emulated/0');
+    document.getElementById('agy-fb-st').onclick = () => load('/storage');
+    document.getElementById('agy-fb-root').onclick = () => load('/');
     document.getElementById('agy-fb-mkdir').onclick = async () => {
       const name = window.prompt('Nama folder baru:');
       if (!name || !name.trim()) return;
@@ -3923,14 +4423,8 @@
         return;
       }
       state.updateInfo = data;
-      const hasUpd = Boolean(data.update_available);
-      els.sbUpdateBtn.classList.toggle('is-hidden', !hasUpd);
-      els.sbUpdateDot.classList.toggle('is-hidden', !hasUpd);
-      if (els.topUpdatePill) els.topUpdatePill.classList.toggle('is-hidden', !hasUpd);
-      if (hasUpd) {
-        els.sbUpdateText.textContent = 'Update Singularity';
-        els.sbUpdateVer.textContent = 'v' + (data.latest_version || data.tag_name || 'new');
-        if (els.topUpdateText) els.topUpdateText.textContent = 'Update v' + (data.latest_version || data.tag_name || 'new');
+      syncUpdateHeaderPills();
+      if (data.update_available) {
         if (showFeedback) showToast('Update tersedia: v' + (data.latest_version || data.tag_name), false);
       } else if (showFeedback) {
         showToast('Singularity sudah versi terbaru (v' + data.current_version + ').', false);
@@ -3940,22 +4434,240 @@
     }
   }
 
+  function updateStatusLabel(st) {
+    switch (st) {
+      case 'connecting': return 'CONNECTING';
+      case 'downloading': return 'DOWNLOADING';
+      case 'verifying': return 'VERIFYING';
+      case 'ready': return 'READY';
+      case 'permission_required': return 'PERMISSION';
+      case 'installing': return 'INSTALLING';
+      case 'awaiting_confirm': return 'CONFIRM';
+      case 'installed': return 'INSTALLED';
+      case 'cancelled': return 'CANCELLED';
+      case 'error': return 'ERROR';
+      default: return 'UPDATE';
+    }
+  }
+
+  function syncUpdateHeaderPills() {
+    const info = state.updateInfo;
+    const dl = state.updateDownload;
+    const hasUpd = Boolean(info && info.update_available);
+    const showPill = hasUpd || dl.active || dl.hasCachedApk;
+    if (els.sbUpdateBtn) els.sbUpdateBtn.classList.toggle('is-hidden', !showPill);
+    if (els.sbUpdateDot) els.sbUpdateDot.classList.toggle('is-hidden', !showPill);
+    if (els.topUpdatePill) els.topUpdatePill.classList.toggle('is-hidden', !showPill);
+    if (!showPill) return;
+
+    const latestVer = (info && (info.latest_version || info.tag_name)) || dl.version || 'new';
+    if (dl.status === 'downloading') {
+      const spd = formatSpeed(dl.speedBps);
+      const compact = dl.percent + '% · ' + spd;
+      if (els.topUpdateText) els.topUpdateText.textContent = compact;
+      if (els.sbUpdateText) els.sbUpdateText.textContent = 'Downloading Update';
+      if (els.sbUpdateVer) els.sbUpdateVer.textContent = compact;
+    } else if (dl.status === 'connecting' || dl.status === 'verifying' || dl.status === 'installing') {
+      const lbl = dl.status === 'connecting' ? 'Connecting…' : (dl.status === 'verifying' ? 'Verifying…' : 'Installing…');
+      if (els.topUpdateText) els.topUpdateText.textContent = lbl;
+      if (els.sbUpdateText) els.sbUpdateText.textContent = lbl;
+      if (els.sbUpdateVer) els.sbUpdateVer.textContent = 'v' + latestVer;
+    } else if (dl.status === 'ready' || dl.status === 'awaiting_confirm' || dl.status === 'permission_required') {
+      if (els.topUpdateText) els.topUpdateText.textContent = 'Install v' + latestVer;
+      if (els.sbUpdateText) els.sbUpdateText.textContent = 'Install Update';
+      if (els.sbUpdateVer) els.sbUpdateVer.textContent = 'Ready';
+    } else {
+      if (els.topUpdateText) els.topUpdateText.textContent = 'Update v' + latestVer;
+      if (els.sbUpdateText) els.sbUpdateText.textContent = 'Update Singularity';
+      if (els.sbUpdateVer) els.sbUpdateVer.textContent = 'v' + latestVer;
+    }
+  }
+
+  function renderUpdateProgressModal() {
+    const dl = state.updateDownload;
+    const info = state.updateInfo || {};
+    const curVer = getInstalledAppVersion();
+    const nextVer = info.latest_version || dl.version || 'latest';
+    const isBusy = dl.status === 'connecting' || dl.status === 'downloading' || dl.status === 'verifying' || dl.status === 'installing';
+    const isIndeterminate = dl.status === 'connecting' || dl.status === 'verifying' || (dl.status === 'downloading' && dl.totalBytes <= 0);
+    const isErr = dl.status === 'error';
+    const transferred = dl.totalBytes > 0
+      ? ((formatBytes(dl.downloadedBytes) || '0 B') + ' / ' + formatBytes(dl.totalBytes))
+      : (formatBytes(dl.downloadedBytes) || '0 B');
+    const speedText = dl.status === 'downloading' ? formatSpeed(dl.speedBps) : (dl.status === 'ready' || dl.status === 'installed' ? 'Done' : '—');
+    const etaText = dl.status === 'downloading' ? formatEta(dl.etaSeconds) : (dl.status === 'ready' || dl.status === 'installed' ? '0s' : '—');
+
+    let actionsHtml = '';
+    if (isBusy) {
+      actionsHtml =
+        '<button type="button" class="agy-mini-btn" id="agy-upd-minimize">Minimize</button>' +
+        (dl.status === 'connecting' || dl.status === 'downloading'
+          ? '<button type="button" class="agy-mini-btn is-danger" id="agy-upd-cancel">Cancel</button>'
+          : '');
+    } else if (dl.status === 'permission_required') {
+      actionsHtml =
+        '<button type="button" class="agy-mini-btn" id="agy-upd-close">Tutup</button>' +
+        '<button type="button" class="agy-mini-btn" id="agy-upd-perm">Buka Izin Install APK</button>' +
+        '<button type="button" class="agy-mini-btn is-accent" id="agy-upd-install">Pasang Sekarang</button>';
+    } else if (dl.status === 'ready' || dl.status === 'awaiting_confirm') {
+      actionsHtml =
+        '<button type="button" class="agy-mini-btn" id="agy-upd-close">Tutup</button>' +
+        '<button type="button" class="agy-mini-btn is-accent" id="agy-upd-install">Pasang Sekarang</button>';
+    } else if (dl.status === 'installed') {
+      actionsHtml = '<button type="button" class="agy-mini-btn is-accent" id="agy-upd-close">Selesai</button>';
+    } else {
+      actionsHtml =
+        '<button type="button" class="agy-mini-btn" id="agy-upd-close">Tutup</button>' +
+        (info.release_url ? '<button type="button" class="agy-mini-btn" id="agy-upd-browser">Buka di Browser</button>' : '') +
+        '<button type="button" class="agy-mini-btn is-accent" id="agy-upd-retry">Unduh Ulang</button>';
+    }
+
+    state.updateDownload.modalOpen = true;
+    els.modalRoot.innerHTML =
+      '<div class="agy-modal" style="max-width:460px">' +
+        '<div class="agy-modal-head">' +
+          '<div class="agy-modal-title-wrap">' +
+            '<span class="agy-modal-title">Singularity Update</span>' +
+            '<span class="agy-modal-sub">' + escapeHtml(dl.fileName || info.apk_name || ('Singularity-v' + nextVer + '.apk')) + '</span>' +
+          '</div>' +
+          '<button type="button" class="agy-icon-btn" data-close-modal="1">&#x2715;</button>' +
+        '</div>' +
+        '<div class="agy-modal-body">' +
+          '<div class="agy-upd-stack">' +
+            '<div class="agy-upd-top">' +
+              '<span class="agy-upd-ver-pair">v' + escapeHtml(curVer) + ' &rarr; v' + escapeHtml(nextVer) + '</span>' +
+              '<span class="agy-upd-badge' + (isErr ? ' is-error' : '') + '" id="agy-upd-badge">' + updateStatusLabel(dl.status) + '</span>' +
+            '</div>' +
+            '<div class="agy-upd-track' + (isIndeterminate ? ' is-indeterminate' : '') + '" id="agy-upd-track">' +
+              '<div class="agy-upd-fill" id="agy-upd-fill" style="width:' + Math.max(0, Math.min(100, dl.percent)) + '%"></div>' +
+            '</div>' +
+            '<div class="agy-upd-telemetry">' +
+              '<div class="agy-upd-stat"><span class="agy-upd-stat-label">Progress</span><span class="agy-upd-stat-val" id="agy-upd-pct">' + dl.percent + '%</span></div>' +
+              '<div class="agy-upd-stat"><span class="agy-upd-stat-label">Speed</span><span class="agy-upd-stat-val" id="agy-upd-speed">' + escapeHtml(speedText) + '</span></div>' +
+              '<div class="agy-upd-stat"><span class="agy-upd-stat-label">ETA</span><span class="agy-upd-stat-val" id="agy-upd-eta">' + escapeHtml(etaText) + '</span></div>' +
+            '</div>' +
+            '<div class="agy-device-kv-row" style="padding:2px 0;border-bottom:0">' +
+              '<span>Downloaded</span>' +
+              '<span id="agy-upd-bytes">' + escapeHtml(transferred) + '</span>' +
+            '</div>' +
+            '<div class="agy-upd-msg' + (isErr ? ' is-error' : '') + '" id="agy-upd-msg">' +
+              escapeHtml(dl.message || 'Mengunduh paket pembaruan langsung di dalam aplikasi…') +
+            '</div>' +
+            '<div class="agy-upd-actions">' + actionsHtml + '</div>' +
+          '</div>' +
+        '</div>' +
+      '</div>';
+    els.modalRoot.classList.add('is-open');
+
+    const bMin = document.getElementById('agy-upd-minimize');
+    if (bMin) bMin.onclick = () => closeModal();
+    const bClose = document.getElementById('agy-upd-close');
+    if (bClose) bClose.onclick = () => closeModal();
+    const bCancel = document.getElementById('agy-upd-cancel');
+    if (bCancel) bCancel.onclick = () => {
+      const b = bridge();
+      if (b && typeof b.cancelUpdateDownload === 'function') b.cancelUpdateDownload();
+    };
+    const bPerm = document.getElementById('agy-upd-perm');
+    if (bPerm) bPerm.onclick = () => {
+      const b = bridge();
+      if (b && typeof b.openUnknownSourcesSettings === 'function') b.openUnknownSourcesSettings();
+    };
+    const bInstall = document.getElementById('agy-upd-install');
+    if (bInstall) bInstall.onclick = () => {
+      const b = bridge();
+      if (b && typeof b.installDownloadedUpdate === 'function') b.installDownloadedUpdate();
+    };
+    const bBrowser = document.getElementById('agy-upd-browser');
+    if (bBrowser && info.release_url) bBrowser.onclick = () => openExternalUrl(info.apk_url || info.release_url);
+    const bRetry = document.getElementById('agy-upd-retry');
+    if (bRetry) bRetry.onclick = () => startInAppUpdateDownload(true);
+  }
+
+  function handleUpdateProgress(detail) {
+    if (!detail || typeof detail !== 'object') return;
+    const dl = state.updateDownload;
+    const prevStatus = dl.status;
+    dl.status = String(detail.status || 'downloading');
+    dl.active = dl.status === 'connecting' || dl.status === 'downloading' || dl.status === 'verifying' || dl.status === 'installing';
+    if (detail.version) dl.version = String(detail.version);
+    if (detail.file_name) dl.fileName = String(detail.file_name);
+    if (typeof detail.downloaded_bytes === 'number') dl.downloadedBytes = detail.downloaded_bytes;
+    if (typeof detail.total_bytes === 'number') dl.totalBytes = detail.total_bytes;
+    if (typeof detail.percent === 'number') dl.percent = detail.percent;
+    if (typeof detail.speed_bps === 'number') dl.speedBps = detail.speed_bps;
+    if (typeof detail.eta_seconds === 'number') dl.etaSeconds = detail.eta_seconds;
+    if (typeof detail.has_cached_apk === 'boolean') dl.hasCachedApk = detail.has_cached_apk;
+    if (typeof detail.can_install === 'boolean') dl.canInstall = detail.can_install;
+    if (detail.message) dl.message = String(detail.message);
+
+    syncUpdateHeaderPills();
+
+    if (dl.modalOpen && els.modalRoot.classList.contains('is-open')) {
+      if (prevStatus !== dl.status) {
+        renderUpdateProgressModal();
+      } else {
+        const fill = document.getElementById('agy-upd-fill');
+        const track = document.getElementById('agy-upd-track');
+        const pct = document.getElementById('agy-upd-pct');
+        const spd = document.getElementById('agy-upd-speed');
+        const eta = document.getElementById('agy-upd-eta');
+        const bytes = document.getElementById('agy-upd-bytes');
+        if (track) track.classList.toggle('is-indeterminate', dl.status === 'connecting' || (dl.status === 'downloading' && dl.totalBytes <= 0));
+        if (fill) fill.style.width = Math.max(0, Math.min(100, dl.percent)) + '%';
+        if (pct) pct.textContent = dl.percent + '%';
+        if (spd) spd.textContent = formatSpeed(dl.speedBps);
+        if (eta) eta.textContent = formatEta(dl.etaSeconds);
+        if (bytes) {
+          bytes.textContent = dl.totalBytes > 0
+            ? ((formatBytes(dl.downloadedBytes) || '0 B') + ' / ' + formatBytes(dl.totalBytes))
+            : (formatBytes(dl.downloadedBytes) || '0 B');
+        }
+      }
+    } else if (dl.status === 'permission_required' || dl.status === 'error') {
+      renderUpdateProgressModal();
+    }
+  }
+
+  function startInAppUpdateDownload(forceRestart) {
+    const info = state.updateInfo;
+    if (!info || !info.apk_url) {
+      if (info && info.release_url) openExternalUrl(info.release_url);
+      else showToast('Link APK update belum tersedia.', true);
+      return;
+    }
+    const dl = state.updateDownload;
+    if (!forceRestart && (dl.active || (dl.hasCachedApk && (dl.status === 'ready' || dl.status === 'permission_required' || dl.status === 'awaiting_confirm')))) {
+      renderUpdateProgressModal();
+      return;
+    }
+    const b = bridge();
+    if (b && typeof b.startInAppUpdate === 'function' && window.AndroidHost) {
+      dl.active = true;
+      dl.status = 'connecting';
+      dl.version = info.latest_version || info.tag_name || 'latest';
+      dl.fileName = info.apk_name || ('Singularity-v' + dl.version + '.apk');
+      dl.downloadedBytes = 0;
+      dl.totalBytes = Number(info.apk_size_bytes || 0);
+      dl.percent = 0;
+      dl.speedBps = 0;
+      dl.etaSeconds = -1;
+      dl.message = 'Menghubungkan ke server rilis GitHub…';
+      syncUpdateHeaderPills();
+      renderUpdateProgressModal();
+      b.startInAppUpdate(info.apk_url, dl.version, dl.totalBytes);
+    } else {
+      openExternalUrl(info.apk_url || info.release_url);
+    }
+  }
+
   function triggerAppUpdate() {
     const info = state.updateInfo;
     if (!info) {
       checkForAppUpdates(true);
       return;
     }
-    const targetUrl = info.apk_url || info.release_url;
-    if (!targetUrl) {
-      showToast('Link APK update belum tersedia.', true);
-      return;
-    }
-    if (window.AndroidHost && typeof window.AndroidHost.downloadAndInstallUpdate === 'function' && info.apk_url) {
-      window.AndroidHost.downloadAndInstallUpdate(info.apk_url, info.latest_version || 'latest');
-    } else {
-      openExternalUrl(targetUrl);
-    }
+    startInAppUpdateDownload(false);
   }
 
   function toggleHardwareKeybar(next) {
@@ -3998,6 +4710,12 @@
     document.querySelectorAll('[data-open-aux]').forEach((btn) => {
       btn.addEventListener('click', () => setAuxOpen(true, btn.getAttribute('data-open-aux')));
     });
+    if (els.navApps) {
+      els.navApps.addEventListener('click', () => {
+        setAuxOpen(true, 'files');
+        switchFilesSubTab('apps');
+      });
+    }
 
     els.sbSearch.addEventListener('input', () => {
       state.threadFilter = els.sbSearch.value;
@@ -4137,8 +4855,14 @@
         }
         return;
       }
+      const mScope = e.target.closest('[data-mention-scope]');
+      if (mScope) { switchMentionScope(mScope.getAttribute('data-mention-scope')); return; }
+      const mDrill = e.target.closest('[data-mention-drill]');
+      if (mDrill) { drillMentionDir(Number(mDrill.getAttribute('data-mention-drill'))); return; }
+      const mApk = e.target.closest('[data-mention-apk-idx]');
+      if (mApk) { acceptMention(Number(mApk.getAttribute('data-mention-apk-idx')), true); return; }
       const men = e.target.closest('[data-mention-idx]');
-      if (men) { acceptMention(Number(men.getAttribute('data-mention-idx'))); return; }
+      if (men) { acceptMention(Number(men.getAttribute('data-mention-idx')), false); return; }
       const sl = e.target.closest('[data-slash-idx]');
       if (sl) { acceptSlash(Number(sl.getAttribute('data-slash-idx'))); return; }
       const att = e.target.closest('[data-attach-act]');
@@ -4146,6 +4870,8 @@
         const a = att.getAttribute('data-attach-act');
         if (a === 'workspace') openFolderBrowserModal(getWorkspace() || '/', 'attach');
         else if (a === 'storage') openFolderBrowserModal('/storage/emulated/0', 'attach');
+        else if (a === 'root') openFolderBrowserModal('/', 'attach');
+        else if (a === 'apps') { closePopover(); setAuxOpen(true, 'files'); switchFilesSubTab('apps'); }
         else if (a === 'system') triggerExternalFilePicker();
         else if (a === 'terminal') attachLastTerminalOutput();
       }
@@ -4307,11 +5033,62 @@
       if (btn) openHtmlPreview(btn.getAttribute('data-quick-html'));
     });
 
-    // Files & Editor controls
+    // Files, Device & Installed Apps Explorer controls
     els.filesTabTree.addEventListener('click', () => switchFilesSubTab('tree'));
+    if (els.filesTabApps) els.filesTabApps.addEventListener('click', () => switchFilesSubTab('apps'));
     els.filesTabChanges.addEventListener('click', () => switchFilesSubTab('changes'));
+    if (els.filesRoots) {
+      els.filesRoots.addEventListener('click', (e) => {
+        const jump = e.target.closest('[data-root-jump]');
+        if (!jump) return;
+        const target = jump.getAttribute('data-root-jump');
+        loadFilesDir(target === 'workspace' ? (getWorkspace() || '/') : target);
+      });
+    }
+    if (els.filesJumpPath) {
+      els.filesJumpPath.addEventListener('click', () => {
+        const input = window.prompt('Masukkan path absolut (mis. /storage/emulated/0/Download, /system/etc, /proc):', state.filesCwd || '/storage/emulated/0');
+        if (input && input.trim()) loadFilesDir(input.trim());
+      });
+    }
+    if (els.filesDeviceInfo) {
+      els.filesDeviceInfo.addEventListener('click', openDeviceOverviewModal);
+    }
+    if (els.filesTagCwd) {
+      els.filesTagCwd.addEventListener('click', () => {
+        addAttachmentPaths([state.filesCwd || getWorkspace() || '/']);
+      });
+    }
+    if (els.appsSearch) {
+      els.appsSearch.addEventListener('input', () => {
+        state.apps.query = els.appsSearch.value;
+        renderInstalledAppsList();
+      });
+    }
+    if (els.appsToggleSys) {
+      els.appsToggleSys.addEventListener('click', () => {
+        state.apps.includeSystem = !state.apps.includeSystem;
+        loadInstalledApps(false);
+      });
+    }
+    if (els.appsRefresh) {
+      els.appsRefresh.addEventListener('click', () => loadInstalledApps(true));
+    }
+    if (els.appsList) {
+      els.appsList.addEventListener('click', (e) => {
+        const tagApk = e.target.closest('[data-app-tag-apk]');
+        if (tagApk) { addAttachmentPaths([tagApk.getAttribute('data-app-tag-apk')]); return; }
+        const tagInfo = e.target.closest('[data-app-tag-info]');
+        if (tagInfo) { attachAppMetadataContext(tagInfo.getAttribute('data-app-tag-info')); return; }
+        const detail = e.target.closest('[data-app-detail]');
+        if (detail) openAppDetailModal(detail.getAttribute('data-app-detail'));
+      });
+    }
     els.filesUp.addEventListener('click', () => loadFilesDir(parentDir(state.filesCwd || getWorkspace() || '/')));
-    els.filesRefreshBtn.addEventListener('click', () => loadFilesDir(state.filesCwd || getWorkspace() || '/'));
+    els.filesRefreshBtn.addEventListener('click', () => {
+      if (state.filesSubTab === 'apps') loadInstalledApps(true);
+      else loadFilesDir(state.filesCwd || getWorkspace() || '/');
+    });
     els.filesNewBtn.addEventListener('click', async () => {
       const name = window.prompt('Nama file baru (mis. index.html atau main.py):');
       if (!name || !name.trim()) return;
@@ -4463,6 +5240,17 @@
     window.addEventListener('codedroid:files-picked', (e) => {
       if (e.detail && Array.isArray(e.detail.paths) && !e.detail.handledByPromise) {
         addAttachmentPaths(e.detail.paths);
+      }
+    });
+
+    window.addEventListener('codedroid:update-progress', (e) => {
+      handleUpdateProgress(e.detail);
+    });
+
+    window.addEventListener('codedroid:storage-permission-changed', () => {
+      updateWorkspaceLabels();
+      if (state.auxOpen && state.auxTab === 'files' && state.filesSubTab === 'tree') {
+        loadFilesDir(state.filesCwd || getWorkspace() || '/');
       }
     });
 

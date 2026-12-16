@@ -20,7 +20,7 @@ use std::{
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 use thiserror::Error;
-use tokio::{process::Command, time};
+use tokio::{io::AsyncReadExt, process::Command, time};
 
 pub const FILE_TYPE_UNKNOWN: u8 = 0;
 pub const FILE_TYPE_FILE: u8 = 1;
@@ -430,9 +430,23 @@ impl FsProvider {
                 max_bytes
             )));
         }
-        tokio::fs::read(&path)
+        let file = tokio::fs::File::open(&path)
             .await
-            .map_err(|e| FsError::from_io(e, &path))
+            .map_err(|e| FsError::from_io(e, &path))?;
+        let mut buf = Vec::with_capacity((meta.len() as usize).min(max_bytes).min(256 * 1024));
+        let mut limited = file.take((max_bytes as u64).saturating_add(1));
+        limited
+            .read_to_end(&mut buf)
+            .await
+            .map_err(|e| FsError::from_io(e, &path))?;
+        if buf.len() > max_bytes {
+            return Err(FsError::InvalidArgument(format!(
+                "File {} exceeds read limit of {} bytes",
+                path.display(),
+                max_bytes
+            )));
+        }
+        Ok(buf)
     }
 
     pub async fn write_file(

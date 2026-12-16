@@ -48,8 +48,12 @@
         </button>
         <button type="button" class="agy-nav-row" data-open-aux="files">
           <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/></svg>
-          <span>Files</span>
+          <span>Files &amp; Device</span>
           <span class="agy-count-badge is-hidden" id="agy-sb-files-count">0</span>
+        </button>
+        <button type="button" class="agy-nav-row" id="agy-nav-apps">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></svg>
+          <span>Installed Apps</span>
         </button>
         <button type="button" class="agy-nav-row" data-open-aux="run">
           <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><polygon points="6 4 20 12 6 20 6 4"/></svg>
@@ -320,10 +324,11 @@
         </div>
       </section>
 
-      <!-- TAB 2: Workspace Files, Editor & Changes -->
+      <!-- TAB 2: Workspace, Device Files, Installed Apps, Editor & Changes -->
       <section class="agy-aux-pane is-hidden" id="agy-pane-files">
         <div class="agy-subtabs">
           <button type="button" class="agy-subtab is-active" id="agy-files-tab-tree">Explorer</button>
+          <button type="button" class="agy-subtab" id="agy-files-tab-apps">Apps</button>
           <button type="button" class="agy-subtab" id="agy-files-tab-changes">Changes</button>
           <div style="flex:1"></div>
           <button type="button" class="agy-mini-btn" id="agy-files-new-btn">+ File</button>
@@ -331,11 +336,30 @@
         </div>
 
         <div id="agy-files-tree-view" class="agy-files-view">
+          <div class="agy-root-bar" id="agy-files-roots">
+            <button type="button" class="agy-root-chip" data-root-jump="workspace">Workspace</button>
+            <button type="button" class="agy-root-chip" data-root-jump="/storage/emulated/0">/sdcard</button>
+            <button type="button" class="agy-root-chip" data-root-jump="/storage">/storage</button>
+            <button type="button" class="agy-root-chip" data-root-jump="/">Root /</button>
+            <button type="button" class="agy-root-chip" id="agy-files-jump-path">Path…</button>
+            <button type="button" class="agy-root-chip" id="agy-files-device-info">Device Info</button>
+          </div>
           <div class="agy-path-bar">
             <button type="button" class="agy-mini-btn" id="agy-files-up">.. Up</button>
             <span class="agy-path-text" id="agy-files-cwd"></span>
+            <button type="button" class="agy-mini-btn" id="agy-files-tag-cwd" title="Tag current folder path to prompt">@ Tag</button>
           </div>
           <div class="agy-file-list" id="agy-file-list"></div>
+        </div>
+
+        <div id="agy-files-apps-view" class="agy-files-view is-hidden">
+          <div class="agy-apps-toolbar">
+            <input type="text" id="agy-apps-search" class="agy-input agy-apps-search" placeholder="Cari aplikasi atau package…" autocomplete="off" />
+            <button type="button" class="agy-chip-toggle" id="agy-apps-toggle-sys" title="Toggle System Apps">User</button>
+            <button type="button" class="agy-mini-btn" id="agy-apps-refresh" title="Refresh installed apps">&#x21bb;</button>
+          </div>
+          <div class="agy-apps-meta" id="agy-apps-meta">Memuat daftar aplikasi…</div>
+          <div class="agy-file-list" id="agy-apps-list"></div>
         </div>
 
         <div id="agy-files-editor-view" class="agy-files-view is-hidden">

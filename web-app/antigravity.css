@@ -3123,3 +3123,346 @@ body {
     grid-template-columns: 1fr;
   }
 }
+
+/* =========================================================================
+ * In-App Update Progress Modal (1:1 Monochrome White Bar + Live Speed)
+ * ========================================================================= */
+.agy-upd-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.agy-upd-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.agy-upd-ver-pair {
+  font-family: var(--agy-mono);
+  font-size: 12.5px;
+  color: #e4e4ec;
+}
+
+.agy-upd-badge {
+  font-family: var(--agy-mono);
+  font-size: 10.5px;
+  font-weight: 600;
+  letter-spacing: 0.03em;
+  text-transform: uppercase;
+  padding: 3px 8px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.08);
+  color: #f1f1f4;
+}
+
+.agy-upd-badge.is-error {
+  background: rgba(239, 68, 68, 0.16);
+  color: #fca5a5;
+}
+
+.agy-upd-track {
+  position: relative;
+  width: 100%;
+  height: 7px;
+  border-radius: 999px;
+  background: #202028;
+  overflow: hidden;
+}
+
+.agy-upd-fill {
+  height: 100%;
+  width: 0%;
+  border-radius: 999px;
+  background: #ffffff;
+  transition: width 0.18s linear;
+}
+
+.agy-upd-track.is-indeterminate .agy-upd-fill {
+  width: 36% !important;
+  animation: agy-upd-slide 1.15s ease-in-out infinite;
+}
+
+@keyframes agy-upd-slide {
+  0% { transform: translateX(-110%); }
+  100% { transform: translateX(320%); }
+}
+
+.agy-upd-telemetry {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.agy-upd-stat {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 9px 10px;
+  border-radius: 9px;
+  background: #17171d;
+  border: 1px solid var(--agy-border);
+}
+
+.agy-upd-stat-label {
+  font-size: 10.5px;
+  color: var(--agy-fg-muted);
+}
+
+.agy-upd-stat-val {
+  font-family: var(--agy-mono);
+  font-size: 13px;
+  font-weight: 600;
+  color: #ffffff;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.agy-upd-msg {
+  font-size: 12.5px;
+  color: var(--agy-fg-muted);
+  line-height: 1.45;
+}
+
+.agy-upd-msg.is-error {
+  color: #fca5a5;
+}
+
+.agy-upd-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 8px;
+  padding-top: 2px;
+}
+
+/* =========================================================================
+ * Universal @ Mention Scopes & Device / Installed Apps Explorer
+ * ========================================================================= */
+.agy-mention-scopes {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px 6px 6px;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+  margin-bottom: 4px;
+  overflow-x: auto;
+}
+
+.agy-scope-pill {
+  height: 24px;
+  padding: 0 9px;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, 0.09);
+  background: transparent;
+  color: var(--agy-fg-muted);
+  font-family: var(--agy-font);
+  font-size: 11px;
+  font-weight: 500;
+  cursor: pointer;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.agy-scope-pill.is-active {
+  background: #ffffff;
+  border-color: #ffffff;
+  color: #0b0b0d;
+  font-weight: 600;
+}
+
+.agy-mention-row {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.agy-mention-row .agy-pop-item {
+  flex: 1;
+  min-width: 0;
+}
+
+.agy-mention-tag-btn {
+  height: 28px;
+  padding: 0 8px;
+  border-radius: 7px;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  background: #1b1b22;
+  color: #f1f1f4;
+  font-family: var(--agy-mono);
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+.agy-mention-tag-btn:hover {
+  background: #ffffff;
+  color: #0b0b0d;
+}
+
+.agy-root-bar {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  padding: 7px 10px 6px;
+  border-bottom: 1px solid var(--agy-border);
+  overflow-x: auto;
+  flex-shrink: 0;
+}
+
+.agy-root-chip {
+  height: 26px;
+  padding: 0 9px;
+  border-radius: 7px;
+  border: 1px solid var(--agy-border);
+  background: #16161c;
+  color: #d4d4de;
+  font-family: var(--agy-font);
+  font-size: 11.5px;
+  font-weight: 500;
+  white-space: nowrap;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+.agy-root-chip:hover,
+.agy-root-chip.is-active {
+  background: #ffffff;
+  border-color: #ffffff;
+  color: #0b0b0d;
+}
+
+.agy-apps-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 8px 10px 6px;
+  border-bottom: 1px solid var(--agy-border);
+  flex-shrink: 0;
+}
+
+.agy-apps-search {
+  flex: 1;
+  min-width: 0;
+  height: 32px;
+  font-size: 12.5px;
+}
+
+.agy-apps-meta {
+  padding: 5px 10px;
+  font-size: 11px;
+  color: var(--agy-fg-muted);
+  border-bottom: 1px solid rgba(255, 255, 255, 0.05);
+  flex-shrink: 0;
+}
+
+.agy-app-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.04);
+}
+
+.agy-app-main {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 6px 8px;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  color: #e4e4ec;
+  text-align: left;
+  cursor: pointer;
+}
+
+.agy-app-main:hover {
+  background: var(--agy-hover);
+}
+
+.agy-app-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.agy-app-title {
+  font-size: 12.5px;
+  font-weight: 550;
+  color: #f3f3f6;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.agy-app-pkg {
+  font-family: var(--agy-mono);
+  font-size: 10.5px;
+  color: var(--agy-fg-muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.agy-app-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+
+.agy-device-kv {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.agy-device-kv-row {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+  font-size: 12px;
+  padding: 4px 0;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.05);
+}
+
+.agy-device-kv-row span:first-child {
+  color: var(--agy-fg-muted);
+  flex-shrink: 0;
+}
+
+.agy-device-kv-row span:last-child {
+  font-family: var(--agy-mono);
+  font-size: 11.5px;
+  color: #f1f1f4;
+  text-align: right;
+  word-break: break-all;
+}
+
+.agy-perm-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  max-height: 150px;
+  overflow-y: auto;
+  padding-top: 4px;
+}
+
+.agy-perm-chip {
+  font-family: var(--agy-mono);
+  font-size: 10.5px;
+  padding: 2px 6px;
+  border-radius: 5px;
+  background: #1b1b22;
+  border: 1px solid var(--agy-border);
+  color: #c8c8d4;
+}

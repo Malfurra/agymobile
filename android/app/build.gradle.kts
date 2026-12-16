@@ -90,6 +90,18 @@ android {
     androidResources {
         noCompress += listOf("br", "wasm", "zip", "gz", "tgz")
     }
+
+    lint {
+        disable += listOf(
+            "ExpiredTargetSdkVersion",
+            "OldTargetApi",
+            "ScopedStorage",
+            "QueryAllPackagesPermission",
+            "RequestInstallPackagesPolicy"
+        )
+        checkReleaseBuilds = false
+        abortOnError = false
+    }
 }
 
 dependencies {

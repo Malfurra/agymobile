@@ -292,7 +292,17 @@ pub struct WorkspaceFilesQuery {
     #[serde(default)]
     pub q: String,
     #[serde(default)]
+    pub scope: Option<String>,
+    #[serde(default)]
     pub limit: Option<usize>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct AttachTextRequest {
+    pub filename: String,
+    pub content: String,
+    #[serde(default)]
+    pub badge: Option<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -732,86 +742,137 @@ impl AgentRunner {
         })
     }
 
+    pub async fn attach_text_context(
+        &self,
+        req: AttachTextRequest,
+    ) -> Result<ValidatedAttachment, AgentError> {
+        let content = req.content;
+        if content.trim().is_empty() {
+            return Err(AgentError::InvalidAttachment {
+                path: req.filename,
+                reason: "context content is empty".to_string(),
+            });
+        }
+        if content.len() > 2 * 1024 * 1024 {
+            return Err(AgentError::InvalidAttachment {
+                path: req.filename,
+                reason: "context content exceeds 2 MiB limit".to_string(),
+            });
+        }
+        let raw_base = Path::new(req.filename.trim())
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("context.txt");
+        let sanitized: String = raw_base
+            .chars()
+            .map(|c| {
+                if c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_') {
+                    c
+                } else {
+                    '_'
+                }
+            })
+            .take(80)
+            .collect();
+        let display_name = if sanitized.is_empty() || sanitized.starts_with('.') {
+            "context.txt".to_string()
+        } else {
+            sanitized
+        };
+
+        let ctx_dir = self.config.attachments_dir.join("context");
+        fs::create_dir_all(&ctx_dir).map_err(|e| {
+            AgentError::Internal(format!("Failed to create context attachments dir: {e}"))
+        })?;
+        let token = generate_hex_token(6);
+        let out_path = ctx_dir.join(format!("{token}-{display_name}"));
+        write_private_file(&out_path, content.as_bytes()).map_err(|e| {
+            AgentError::Internal(format!("Failed to write context attachment: {e}"))
+        })?;
+        let canonical = fs::canonicalize(&out_path).unwrap_or(out_path);
+        let badge = req
+            .badge
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(|s| s.chars().take(6).collect::<String>().to_ascii_uppercase())
+            .unwrap_or_else(|| file_badge(&canonical, false));
+
+        Ok(ValidatedAttachment {
+            path: canonical,
+            display_name,
+            is_dir: false,
+            size_bytes: content.len() as u64,
+            badge,
+            source: "device_context".to_string(),
+        })
+    }
+
     pub async fn search_workspace_files(
         &self,
         query: WorkspaceFilesQuery,
     ) -> Result<Vec<WorkspaceFileMatch>, AgentError> {
-        let workspace_dir = self.resolve_workspace_dir(query.workspace.as_deref()).await?;
         let sensitive = self.config.sensitive_directories();
-        let needle = query.q.trim().to_lowercase();
+        let raw_q = query.q.trim().to_string();
+        let scope = query
+            .scope
+            .as_deref()
+            .map(|s| s.trim().to_ascii_lowercase())
+            .unwrap_or_default();
         let limit = query.limit.unwrap_or(30).clamp(1, 100);
 
-        tokio::task::spawn_blocking(move || {
-            let mut scored: Vec<(i32, WorkspaceFileMatch)> = Vec::new();
-            let mut stack = vec![workspace_dir.clone()];
-            let mut visited = 0usize;
+        // Universal absolute-path autocomplete (`@/...` or `scope=root|storage`)
+        let is_abs_query = raw_q.starts_with('/')
+            || raw_q.starts_with("~/")
+            || (cfg!(windows)
+                && raw_q.len() >= 3
+                && raw_q.as_bytes()[1] == b':'
+                && (raw_q.as_bytes()[2] == b'\\' || raw_q.as_bytes()[2] == b'/'));
 
-            while let Some(dir) = stack.pop() {
-                if visited >= MAX_WORKSPACE_SCAN_ENTRIES {
-                    break;
+        if is_abs_query || scope == "root" || scope == "storage" {
+            let effective_q = if is_abs_query {
+                raw_q
+            } else if scope == "storage" {
+                if raw_q.is_empty() {
+                    "/storage/".to_string()
+                } else {
+                    format!("/storage/{raw_q}")
                 }
-                let Ok(entries) = fs::read_dir(&dir) else {
-                    continue;
+            } else if raw_q.is_empty() {
+                "/".to_string()
+            } else {
+                format!("/{raw_q}")
+            };
+            let home_dir = self.config.prefix_dir.clone();
+            return tokio::task::spawn_blocking(move || {
+                browse_absolute_path_matches(&effective_q, &home_dir, &sensitive, limit)
+            })
+            .await
+            .map_err(|e| AgentError::Internal(format!("Device path browse task failed: {e}")));
+        }
+
+        if scope == "sdcard" {
+            let sd_root = resolve_shared_storage_root();
+            let needle = raw_q.to_lowercase();
+            return tokio::task::spawn_blocking(move || {
+                let Some(root) = sd_root else {
+                    return Vec::new();
                 };
-                for entry in entries.flatten() {
-                    if visited >= MAX_WORKSPACE_SCAN_ENTRIES {
-                        break;
-                    }
-                    let path = entry.path();
-                    let Ok(file_type) = entry.file_type() else {
-                        continue;
-                    };
-                    if file_type.is_symlink() {
-                        continue;
-                    }
-                    let name = entry.file_name().to_string_lossy().into_owned();
-                    let is_dir = file_type.is_dir();
-                    if is_dir && SKIPPED_SCAN_DIRS.contains(&name.as_str()) {
-                        continue;
-                    }
-                    if sensitive.iter().any(|s| path.starts_with(s)) {
-                        continue;
-                    }
-                    visited += 1;
-
-                    let rel = path
-                        .strip_prefix(&workspace_dir)
-                        .unwrap_or(&path)
-                        .to_string_lossy()
-                        .replace('\\', "/");
-
-                    if let Some(score) = fuzzy_score(&needle, &rel, &name, is_dir) {
-                        let size_bytes = if is_dir {
-                            0
-                        } else {
-                            entry.metadata().map(|m| m.len()).unwrap_or(0)
-                        };
-                        scored.push((
-                            score,
-                            WorkspaceFileMatch {
-                                path: path.to_string_lossy().into_owned(),
-                                relative_path: rel,
-                                badge: file_badge(&path, is_dir),
-                                name,
-                                is_dir,
-                                size_bytes,
-                            },
-                        ));
-                    }
-
-                    if is_dir {
-                        stack.push(path);
-                    }
+                if needle.is_empty() {
+                    let prefix = format!("{}/", root.to_string_lossy().trim_end_matches('/'));
+                    return browse_absolute_path_matches(&prefix, &root, &sensitive, limit);
                 }
-            }
+                scan_directory_bfs(&root, &needle, &sensitive, limit, 4, true)
+            })
+            .await
+            .map_err(|e| AgentError::Internal(format!("Shared storage scan task failed: {e}")));
+        }
 
-            scored.sort_by(|a, b| {
-                b.0.cmp(&a.0)
-                    .then_with(|| a.1.relative_path.len().cmp(&b.1.relative_path.len()))
-                    .then_with(|| a.1.relative_path.cmp(&b.1.relative_path))
-            });
-            scored.truncate(limit);
-            scored.into_iter().map(|(_, item)| item).collect()
+        let workspace_dir = self.resolve_workspace_dir(query.workspace.as_deref()).await?;
+        let needle = raw_q.to_lowercase();
+
+        tokio::task::spawn_blocking(move || {
+            scan_directory_bfs(&workspace_dir, &needle, &sensitive, limit, 12, false)
         })
         .await
         .map_err(|e| AgentError::Internal(format!("Workspace scan task failed: {e}")))
@@ -995,6 +1056,15 @@ impl AgentRunner {
             }
             for dir in extra_dirs.iter().take(16) {
                 cmd.arg("--add-dir").arg(dir);
+            }
+            #[cfg(unix)]
+            if let Some(sd_root) = resolve_shared_storage_root() {
+                if !workspace_dir.starts_with(&sd_root)
+                    && !sd_root.starts_with(&workspace_dir)
+                    && !extra_dirs.iter().any(|d| d == &sd_root)
+                {
+                    cmd.arg("--add-dir").arg(&sd_root);
+                }
             }
         } else {
             cmd.arg("--model")
@@ -1284,7 +1354,7 @@ impl AgentRunner {
         let source = self.classify_allowed_root(&canonical, workspace_dir).ok_or_else(|| {
             AgentError::InvalidAttachment {
                 path: trimmed.to_string(),
-                reason: "path must reside inside the active workspace, imported attachments directory, or /storage/emulated/0".to_string(),
+                reason: "path is outside allowed workspace/device locations".to_string(),
             }
         })?;
 
@@ -1339,14 +1409,41 @@ impl AgentRunner {
             }
         }
         #[cfg(unix)]
-        for external in ["/storage/emulated/0", "/sdcard"] {
-            if let Ok(ext_root) = fs::canonicalize(external) {
-                if canonical.starts_with(&ext_root) {
-                    return Some("shared_storage".to_string());
+        {
+            for external in ["/storage/emulated/0", "/sdcard"] {
+                if let Ok(ext_root) = fs::canonicalize(external) {
+                    if canonical.starts_with(&ext_root) {
+                        return Some("shared_storage".to_string());
+                    }
                 }
             }
+            for mount_root in ["/storage", "/mnt"] {
+                if canonical.starts_with(mount_root) {
+                    return Some("external_storage".to_string());
+                }
+            }
+            for app_root in [
+                "/data/app",
+                "/system/app",
+                "/system/priv-app",
+                "/product/app",
+                "/product/priv-app",
+                "/system_ext/app",
+                "/system_ext/priv-app",
+                "/vendor/app",
+            ] {
+                if canonical.starts_with(app_root) {
+                    return Some("installed_app".to_string());
+                }
+            }
+            // Any other OS-readable file/dir (e.g. /system, /etc, /proc, /vendor, /tmp)
+            // is permitted as long as `is_sensitive_path` already cleared it.
+            return Some("device_fs".to_string());
         }
-        None
+        #[cfg(not(unix))]
+        {
+            None
+        }
     }
 
     fn is_sensitive_path(&self, canonical: &Path) -> bool {
@@ -1408,6 +1505,7 @@ pub fn router(runner: Arc<AgentRunner>) -> Router {
         )
         .route("/api/agent/bridge/test", post(handle_test_bridge))
         .route("/api/agent/validate-files", post(handle_validate_files))
+        .route("/api/agent/attach-text", post(handle_attach_text))
         .route("/api/agent/files", get(handle_search_files))
         .route("/api/agent/run", post(handle_start_run))
         .route("/api/agent/runs", get(handle_list_runs))
@@ -1477,6 +1575,13 @@ async fn handle_validate_files(
             .validate_files(req.workspace_dir.as_deref(), &req.files)
             .await?,
     ))
+}
+
+async fn handle_attach_text(
+    State(runner): State<Arc<AgentRunner>>,
+    Json(req): Json<AttachTextRequest>,
+) -> Result<Json<ValidatedAttachment>, AgentError> {
+    Ok(Json(runner.attach_text_context(req).await?))
 }
 
 async fn handle_search_files(
@@ -2851,6 +2956,217 @@ fn fuzzy_score(needle: &str, rel_path: &str, name: &str, is_dir: bool) -> Option
     }
 }
 
+fn resolve_shared_storage_root() -> Option<PathBuf> {
+    #[cfg(unix)]
+    {
+        for candidate in ["/storage/emulated/0", "/sdcard"] {
+            let p = Path::new(candidate);
+            if p.is_dir() && fs::read_dir(p).is_ok() {
+                return Some(fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf()));
+            }
+        }
+    }
+    None
+}
+
+fn browse_absolute_path_matches(
+    raw_query: &str,
+    home_dir: &Path,
+    sensitive: &[PathBuf],
+    limit: usize,
+) -> Vec<WorkspaceFileMatch> {
+    let mut expanded = raw_query.trim().to_string();
+    if expanded.starts_with("~/") {
+        let rest = expanded.trim_start_matches("~/");
+        expanded = format!("{}/{rest}", home_dir.to_string_lossy().trim_end_matches('/'));
+    }
+    #[cfg(unix)]
+    if expanded == "/sdcard" || expanded.starts_with("/sdcard/") {
+        if Path::new("/storage/emulated/0").is_dir() {
+            let suffix = expanded.strip_prefix("/sdcard").unwrap_or("");
+            expanded = format!("/storage/emulated/0{suffix}");
+        }
+    }
+
+    let ends_with_sep = expanded.ends_with('/') || (cfg!(windows) && expanded.ends_with('\\'));
+    let (dir_path, needle) = if ends_with_sep {
+        (PathBuf::from(&expanded), String::new())
+    } else {
+        let p = Path::new(&expanded);
+        let parent = p
+            .parent()
+            .filter(|par| !par.as_os_str().is_empty())
+            .map(Path::to_path_buf)
+            .unwrap_or_else(|| PathBuf::from("/"));
+        let name = p
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("")
+            .to_lowercase();
+        (parent, name)
+    };
+
+    let canon_dir = match fs::canonicalize(&dir_path) {
+        Ok(c) => c,
+        Err(_) => return Vec::new(),
+    };
+    if sensitive.iter().any(|s| canon_dir.starts_with(s)) {
+        return Vec::new();
+    }
+
+    let Ok(entries) = fs::read_dir(&canon_dir) else {
+        return Vec::new();
+    };
+
+    let mut scored: Vec<(i32, WorkspaceFileMatch)> = Vec::new();
+    let mut seen = 0usize;
+    for entry in entries.flatten() {
+        if seen >= 2000 {
+            break;
+        }
+        seen += 1;
+        let path = entry.path();
+        if sensitive.iter().any(|s| path.starts_with(s)) {
+            continue;
+        }
+        let Ok(ft) = entry.file_type() else {
+            continue;
+        };
+        let (is_dir, size_bytes) = if ft.is_symlink() {
+            let Ok(target) = fs::canonicalize(&path) else {
+                continue;
+            };
+            if sensitive.iter().any(|s| target.starts_with(s)) {
+                continue;
+            }
+            let Ok(meta) = fs::metadata(&target) else {
+                continue;
+            };
+            (meta.is_dir(), if meta.is_dir() { 0 } else { meta.len() })
+        } else {
+            let Ok(meta) = entry.metadata() else {
+                continue;
+            };
+            (meta.is_dir(), if meta.is_dir() { 0 } else { meta.len() })
+        };
+
+        let name = entry.file_name().to_string_lossy().into_owned();
+        let abs_str = path.to_string_lossy().replace('\\', "/");
+        if let Some(mut score) = fuzzy_score(&needle, &name, &name, is_dir) {
+            if is_dir && needle.is_empty() {
+                score += 25;
+            }
+            scored.push((
+                score,
+                WorkspaceFileMatch {
+                    path: abs_str.clone(),
+                    relative_path: abs_str,
+                    badge: file_badge(&path, is_dir),
+                    name,
+                    is_dir,
+                    size_bytes,
+                },
+            ));
+        }
+    }
+
+    scored.sort_by(|a, b| {
+        b.0.cmp(&a.0)
+            .then_with(|| b.1.is_dir.cmp(&a.1.is_dir))
+            .then_with(|| a.1.name.to_lowercase().cmp(&b.1.name.to_lowercase()))
+    });
+    scored.truncate(limit);
+    scored.into_iter().map(|(_, item)| item).collect()
+}
+
+fn scan_directory_bfs(
+    root: &Path,
+    needle: &str,
+    sensitive: &[PathBuf],
+    limit: usize,
+    max_depth: usize,
+    use_abs_rel: bool,
+) -> Vec<WorkspaceFileMatch> {
+    let mut scored: Vec<(i32, WorkspaceFileMatch)> = Vec::new();
+    let mut queue: VecDeque<(PathBuf, usize)> = VecDeque::new();
+    queue.push_back((root.to_path_buf(), 0));
+    let mut visited = 0usize;
+
+    while let Some((dir, depth)) = queue.pop_front() {
+        if visited >= MAX_WORKSPACE_SCAN_ENTRIES {
+            break;
+        }
+        let Ok(entries) = fs::read_dir(&dir) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            if visited >= MAX_WORKSPACE_SCAN_ENTRIES {
+                break;
+            }
+            let path = entry.path();
+            let Ok(file_type) = entry.file_type() else {
+                continue;
+            };
+            if file_type.is_symlink() {
+                continue;
+            }
+            let name = entry.file_name().to_string_lossy().into_owned();
+            let is_dir = file_type.is_dir();
+            if is_dir
+                && (SKIPPED_SCAN_DIRS.contains(&name.as_str())
+                    || (use_abs_rel
+                        && matches!(name.as_str(), ".thumbnails" | ".cache" | "obb" | "LOST.DIR")))
+            {
+                continue;
+            }
+            if sensitive.iter().any(|s| path.starts_with(s)) {
+                continue;
+            }
+            visited += 1;
+
+            let rel = if use_abs_rel {
+                path.to_string_lossy().replace('\\', "/")
+            } else {
+                path.strip_prefix(root)
+                    .unwrap_or(&path)
+                    .to_string_lossy()
+                    .replace('\\', "/")
+            };
+
+            if let Some(score) = fuzzy_score(needle, &rel, &name, is_dir) {
+                let size_bytes = if is_dir {
+                    0
+                } else {
+                    entry.metadata().map(|m| m.len()).unwrap_or(0)
+                };
+                scored.push((
+                    score,
+                    WorkspaceFileMatch {
+                        path: path.to_string_lossy().into_owned(),
+                        relative_path: rel,
+                        badge: file_badge(&path, is_dir),
+                        name,
+                        is_dir,
+                        size_bytes,
+                    },
+                ));
+            }
+
+            if is_dir && depth < max_depth {
+                queue.push_back((path, depth + 1));
+            }
+        }
+    }
+
+    scored.sort_by(|a, b| {
+        b.0.cmp(&a.0)
+            .then_with(|| a.1.relative_path.len().cmp(&b.1.relative_path.len()))
+            .then_with(|| a.1.relative_path.cmp(&b.1.relative_path))
+    });
+    scored.truncate(limit);
+    scored.into_iter().map(|(_, item)| item).collect()
+}
+
 fn cleanup_scratch(dir: Option<&Path>) {
     if let Some(path) = dir {
         let _ = fs::remove_dir_all(path);
@@ -3004,5 +3320,56 @@ mod tests {
         assert_eq!(native_agy_effort_for_model("gemini-4-neon", "xhigh"), Some("xhigh"));
         assert_eq!(native_agy_effort_for_model("gemini-4-carbon", "xhigh"), Some("high"));
         assert_eq!(native_agy_effort_for_model("gemini-pro-orchestrator", "high"), None);
+    }
+
+    #[tokio::test]
+    async fn supports_absolute_path_search_and_context_text_attachment() {
+        let (base, cfg, _auth, runner) = setup_runner();
+        let ext_dir = base.join("phone_sim").join("Download");
+        fs::create_dir_all(&ext_dir).unwrap();
+        let sample = ext_dir.join("notes-report.txt");
+        fs::write(&sample, b"hello device").unwrap();
+
+        let query_prefix = format!("{}/", ext_dir.to_string_lossy().replace('\\', "/"));
+        let matches = runner
+            .search_workspace_files(WorkspaceFilesQuery {
+                workspace: None,
+                q: query_prefix,
+                scope: None,
+                limit: Some(20),
+            })
+            .await
+            .unwrap();
+        assert!(matches.iter().any(|m| m.name == "notes-report.txt"));
+
+        // Text context attachment sanitizes path traversal filenames and lands under attachments_dir
+        let ctx_att = runner
+            .attach_text_context(AttachTextRequest {
+                filename: "../../com.example.app.json".to_string(),
+                content: r#"{"package":"com.example.app"}"#.to_string(),
+                badge: Some("APP".to_string()),
+            })
+            .await
+            .unwrap();
+        assert_eq!(ctx_att.display_name, "com.example.app.json");
+        assert_eq!(ctx_att.badge, "APP");
+        assert!(ctx_att.path.exists());
+
+        // Sensitive directories must remain inaccessible via absolute path search
+        let secret = cfg.agy_config_dir.join("credentials.json");
+        fs::write(&secret, b"{}").unwrap();
+        let secret_query = format!("{}/", cfg.agy_config_dir.to_string_lossy().replace('\\', "/"));
+        let secret_matches = runner
+            .search_workspace_files(WorkspaceFilesQuery {
+                workspace: None,
+                q: secret_query,
+                scope: None,
+                limit: Some(20),
+            })
+            .await
+            .unwrap();
+        assert!(secret_matches.is_empty());
+
+        let _ = fs::remove_dir_all(&base);
     }
 }

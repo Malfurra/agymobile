@@ -3,7 +3,6 @@ package dev.codedroid;
 import android.Manifest;
 import android.annotation.SuppressLint;
 import android.app.Activity;
-import android.app.DownloadManager;
 import android.content.ActivityNotFoundException;
 import android.content.ClipData;
 import android.content.ClipboardManager;
@@ -27,7 +26,6 @@ import android.graphics.drawable.GradientDrawable;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
-import android.os.Environment;
 import android.os.Handler;
 import android.os.IBinder;
 import android.os.Looper;
@@ -72,16 +70,13 @@ import org.json.JSONObject;
 public final class MainActivity extends Activity {
     private static final String TAG = "CodeDroidMain";
     private static final String JS_HOST_NAME = "AndroidHost";
-    private static final String TRUSTED_RELEASE_PREFIX =
-            "https://github.com/Malfurra/agymobile/releases/";
-    private static final String ALT_TRUSTED_RELEASE_PREFIX =
-            "https://github.com/Isronursalaam/agymobile/releases/";
     private static final int REQ_NOTIFICATION_PERMISSION = 4100;
     private static final int REQ_LEGACY_STORAGE = 4101;
     private static final int REQ_MANAGE_STORAGE = 4103;
 
     private AuthManager authManager;
     private FilePickerBridge filePickerBridge;
+    private UpdateDownloader updateDownloader;
 
     private LinearLayout rootLayout;
     private WebView webView;
@@ -98,6 +93,7 @@ public final class MainActivity extends Activity {
 
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
     private final ExecutorService bgExecutor = Executors.newSingleThreadExecutor();
+    private final ExecutorService inspectorExecutor = Executors.newSingleThreadExecutor();
     private final ScheduledExecutorService authWatcherExecutor = Executors.newSingleThreadScheduledExecutor();
     private ScheduledFuture<?> authWatcherTask;
     private volatile boolean authWatcherRunning;
@@ -145,6 +141,11 @@ public final class MainActivity extends Activity {
             stickyState.put("shift", false);
 
             authManager = new AuthManager(getApplicationContext());
+            updateDownloader = new UpdateDownloader(
+                    getApplicationContext(),
+                    json -> dispatchJs("window.__CODEDROID_BRIDGE__ && window.__CODEDROID_BRIDGE__.onUpdateProgress("
+                            + JSONObject.quote(json) + ");")
+            );
             filePickerBridge = new FilePickerBridge(
                     this,
                     () -> {
@@ -193,6 +194,9 @@ public final class MainActivity extends Activity {
     protected void onNewIntent(Intent intent) {
         super.onNewIntent(intent);
         setIntent(intent);
+        if (updateDownloader != null && updateDownloader.handleInstallCallbackIntent(this, intent)) {
+            return;
+        }
         Uri callbackUri = authManager.extractAuthCallbackUri(intent);
         if (callbackUri == null) {
             return;
@@ -284,6 +288,12 @@ public final class MainActivity extends Activity {
         }
         if (requestCode == REQ_MANAGE_STORAGE) {
             refreshStorageKeyVisibility();
+            dispatchJs("window.dispatchEvent(new CustomEvent('codedroid:storage-permission-changed', { detail: { granted: "
+                    + StorageHelper.hasAllFilesAccess(getApplicationContext()) + " } }));");
+        } else if (requestCode == UpdateDownloader.REQ_UNKNOWN_SOURCES) {
+            if (updateDownloader != null && updateDownloader.canRequestPackageInstalls() && updateDownloader.hasCachedApk()) {
+                updateDownloader.installCachedApk(this);
+            }
         }
     }
 
@@ -307,8 +317,12 @@ public final class MainActivity extends Activity {
         if (filePickerBridge != null) {
             filePickerBridge.shutdown();
         }
+        if (updateDownloader != null) {
+            updateDownloader.shutdown();
+        }
         stopNativeAuthCompletionWatcher();
         authWatcherExecutor.shutdownNow();
+        inspectorExecutor.shutdownNow();
         bgExecutor.shutdownNow();
         if (webView != null) {
             webView.removeJavascriptInterface(JS_HOST_NAME);
@@ -1365,44 +1379,83 @@ public final class MainActivity extends Activity {
 
         @JavascriptInterface
         public void downloadAndInstallUpdate(String apkUrl, String version) {
+            startInAppUpdate(apkUrl, version, 0L);
+        }
+
+        @JavascriptInterface
+        public void startInAppUpdate(String apkUrl, String version, long expectedSizeBytes) {
             runOnUiThread(() -> {
                 if (!isTrustedWebViewOrigin()) return;
-                String cleanUrl = apkUrl != null ? apkUrl.trim() : "";
-                if (!cleanUrl.startsWith(TRUSTED_RELEASE_PREFIX)
-                        && !cleanUrl.startsWith(ALT_TRUSTED_RELEASE_PREFIX)) {
-                    Toast.makeText(MainActivity.this, "Blocked untrusted update URL", Toast.LENGTH_SHORT).show();
-                    return;
-                }
-                String safeVer = version != null ? version.replaceAll("[^A-Za-z0-9._-]", "") : "";
-                String fileName = !safeVer.isEmpty()
-                        ? ("Singularity-v" + safeVer + ".apk")
-                        : "Singularity-latest.apk";
-                try {
-                    DownloadManager dm = (DownloadManager) getSystemService(Context.DOWNLOAD_SERVICE);
-                    DownloadManager.Request req = new DownloadManager.Request(Uri.parse(cleanUrl))
-                            .setTitle("Singularity v" + safeVer)
-                            .setDescription("Mengunduh pembaruan Singularity…")
-                            .setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
-                            .setMimeType("application/vnd.android.package-archive")
-                            .setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS, fileName);
-                    dm.enqueue(req);
-                    Toast.makeText(
-                            MainActivity.this,
-                            "Mengunduh " + fileName + " — ketuk notifikasi setelah selesai untuk memasang.",
-                            Toast.LENGTH_LONG
-                    ).show();
-                } catch (Exception err) {
-                    try {
-                        startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(cleanUrl)));
-                    } catch (Exception openErr) {
-                        Toast.makeText(
-                                MainActivity.this,
-                                "Gagal membuka link update: " + openErr.getMessage(),
-                                Toast.LENGTH_LONG
-                        ).show();
-                    }
+                if (updateDownloader != null) {
+                    updateDownloader.startDownload(MainActivity.this, apkUrl, version, expectedSizeBytes);
                 }
             });
+        }
+
+        @JavascriptInterface
+        public void cancelUpdateDownload() {
+            runOnUiThread(() -> {
+                if (!isTrustedWebViewOrigin()) return;
+                if (updateDownloader != null) {
+                    updateDownloader.cancel();
+                }
+            });
+        }
+
+        @JavascriptInterface
+        public void installDownloadedUpdate() {
+            runOnUiThread(() -> {
+                if (!isTrustedWebViewOrigin()) return;
+                if (updateDownloader != null) {
+                    updateDownloader.installCachedApk(MainActivity.this);
+                }
+            });
+        }
+
+        @JavascriptInterface
+        public void openUnknownSourcesSettings() {
+            runOnUiThread(() -> {
+                if (!isTrustedWebViewOrigin()) return;
+                if (updateDownloader != null) {
+                    updateDownloader.openUnknownSourcesSettings(MainActivity.this);
+                }
+            });
+        }
+
+        @JavascriptInterface
+        public void listInstalledAppsAsync(String reqId, boolean includeSystem, boolean forceRefresh) {
+            final String safeId = reqId != null ? reqId : "";
+            runOnUiThread(() -> {
+                if (!isTrustedWebViewOrigin()) return;
+                inspectorExecutor.execute(() -> {
+                    String payload = DeviceInspector.listInstalledAppsJson(
+                            getApplicationContext(),
+                            includeSystem,
+                            forceRefresh
+                    );
+                    dispatchJs("window.__CODEDROID_BRIDGE__ && window.__CODEDROID_BRIDGE__.onInspectorResponse("
+                            + JSONObject.quote(safeId) + ", " + JSONObject.quote(payload) + ");");
+                });
+            });
+        }
+
+        @JavascriptInterface
+        public void getAppDetailsAsync(String reqId, String packageName) {
+            final String safeId = reqId != null ? reqId : "";
+            final String pkg = packageName != null ? packageName : "";
+            runOnUiThread(() -> {
+                if (!isTrustedWebViewOrigin()) return;
+                inspectorExecutor.execute(() -> {
+                    String payload = DeviceInspector.getAppDetailsJson(getApplicationContext(), pkg);
+                    dispatchJs("window.__CODEDROID_BRIDGE__ && window.__CODEDROID_BRIDGE__.onInspectorResponse("
+                            + JSONObject.quote(safeId) + ", " + JSONObject.quote(payload) + ");");
+                });
+            });
+        }
+
+        @JavascriptInterface
+        public String getDeviceOverview() {
+            return DeviceInspector.getDeviceOverviewJson(getApplicationContext());
         }
     }
 }
