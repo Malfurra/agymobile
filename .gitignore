@@ -17,6 +17,7 @@
 *.aab
 *.keystore
 *.jks
+!android/signing/singularity-community.jks
 
 # Large native prebuilt binaries (>100 MB GitHub limit & Rust build outputs)
 # Rebuild libvscore.so & libxdgopen.so via `cargo build --release --target ...`

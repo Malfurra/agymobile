@@ -422,6 +422,19 @@ public final class UpdateDownloader {
                 emit("cancelled", lastVersion, lastFileName, size, size, 0.0, -1L,
                         "Pemasangan dibatalkan oleh pengguna.");
                 return true;
+            case PackageInstaller.STATUS_FAILURE_CONFLICT:
+            case PackageInstaller.STATUS_FAILURE_INCOMPATIBLE: {
+                String lower = msg != null ? msg.toLowerCase(Locale.US) : "";
+                if (lower.contains("signature") || lower.contains("match") || lower.contains("conflict")
+                        || status == PackageInstaller.STATUS_FAILURE_CONFLICT) {
+                    emit("error", lastVersion, lastFileName, size, size, 0.0, -1L,
+                            "Signature versi lama berbeda. Hapus Singularity versi lama sekali saja lalu pasang APK terbaru — update selanjutnya otomatis tanpa uninstall.");
+                } else {
+                    emit("error", lastVersion, lastFileName, size, size, 0.0, -1L,
+                            "Paket update tidak kompatibel" + (msg != null && !msg.isEmpty() ? (": " + msg) : "."));
+                }
+                return true;
+            }
             default:
                 emit("error", lastVersion, lastFileName, size, size, 0.0, -1L,
                         "Pemasangan gagal" + (msg != null && !msg.isEmpty() ? (": " + msg) : "."));

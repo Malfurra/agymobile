@@ -188,17 +188,18 @@ jobs:
             echo "KEYSTORE_PASS=${KEYSTORE_PASS}" >> "$GITHUB_ENV"
             echo "KEY_ALIAS=${KEY_ALIAS}" >> "$GITHUB_ENV"
             echo "KEY_PASS=${KEY_PASS}" >> "$GITHUB_ENV"
-          else
-            keytool -genkeypair -v \
-              -keystore release-keys/release.keystore \
-              -alias singularity \
-              -keyalg RSA -keysize 2048 -validity 10000 \
-              -storepass singularity-release -keypass singularity-release \
-              -dname "CN=Singularity, OU=Mobile, O=Singularity, L=Jakarta, C=ID"
+            echo "Using private ANDROID_KEYSTORE_B64 secret for APK signing."
+          elif [[ -f "android/signing/singularity-community.jks" ]]; then
+            cp android/signing/singularity-community.jks release-keys/release.keystore
             echo "KEYSTORE_PASS=singularity-release" >> "$GITHUB_ENV"
             echo "KEY_ALIAS=singularity" >> "$GITHUB_ENV"
             echo "KEY_PASS=singularity-release" >> "$GITHUB_ENV"
+            echo "Using persistent Singularity release keystore (consistent signatures across updates)."
+          else
+            echo "::error::Missing persistent signing keystore (android/signing/singularity-community.jks or ANDROID_KEYSTORE_B64 secret)."
+            exit 1
           fi
+          keytool -list -keystore release-keys/release.keystore -storepass "${KEYSTORE_PASS:-singularity-release}" -alias "${KEY_ALIAS:-singularity}"
 
       - name: Build & sign ARM64 Release APK (Android phones)
         run: |
@@ -227,7 +228,7 @@ jobs:
             --min-sdk-version 26 \
             --out dist/Singularity-arm64.apk \
             dist/Singularity-arm64-aligned.apk
-          "${BT}/apksigner" verify --verbose dist/Singularity-arm64.apk
+          "${BT}/apksigner" verify --verbose --print-certs dist/Singularity-arm64.apk
           ls -lh dist/Singularity-arm64.apk
           rm -rf dist/Singularity-arm64-aligned.apk dist/*.idsig android/app/build/intermediates android/app/build/outputs
 
@@ -256,7 +257,7 @@ jobs:
             --min-sdk-version 26 \
             --out dist/Singularity-x86_64-bluestacks.apk \
             dist/Singularity-x86_64-aligned.apk
-          "${BT}/apksigner" verify --verbose dist/Singularity-x86_64-bluestacks.apk
+          "${BT}/apksigner" verify --verbose --print-certs dist/Singularity-x86_64-bluestacks.apk
           ls -lh dist/Singularity-x86_64-bluestacks.apk
           rm -rf dist/Singularity-x86_64-aligned.apk dist/*.idsig android/app/build/intermediates android/app/build/outputs
 
