@@ -48,6 +48,7 @@ const MANAGED_NATIVE_BINARIES: &[(&str, &str)] = &[
     ("proot", "libproot.so"),
     ("tar", "libtar.so"),
     ("gzip", "libgzip.so"),
+    ("xz", "libxz.so"),
     ("busybox", "libbusybox.so"),
     ("python3", "libpython3.so"),
     ("python", "libpython3.so"),
@@ -326,7 +327,7 @@ impl EngineConfig {
         let attachments_dir = tmp_dir.join("attachments");
         let ubuntu_rootfs_dir = prefix_dir.join("ubuntu-24.04");
         let ubuntu_proc_dir = etc_dir.join("ubuntu-proc");
-        let ubuntu_tarball_path = tmp_dir.join("ubuntu-24.04-rootfs.tar.gz");
+        let ubuntu_tarball_path = tmp_dir.join("ubuntu-24.04-rootfs.tar.xz");
 
         for dir in [
             &prefix_dir,
@@ -484,6 +485,17 @@ impl EngineConfig {
             };
         }
 
+        for extracted in [
+            self.lib_dir.join("agy-bin").join("agy"),
+            self.agy_runtime_dir.join("agy-native"),
+        ] {
+            if extracted.is_file() {
+                return AgyRuntimeMode::NativeBinary {
+                    binary_path: extracted,
+                };
+            }
+        }
+
         let node_path = self.native_lib_dir.join("libnode.so");
         let candidate_roots = [
             self.agy_runtime_dir.clone(),
@@ -595,6 +607,23 @@ impl EngineConfig {
 
     pub fn gzip_binary(&self) -> Option<PathBuf> {
         self.resolve_managed_binary("libgzip.so", "gzip")
+    }
+
+    pub fn xz_binary(&self) -> Option<PathBuf> {
+        self.resolve_managed_binary("libxz.so", "xz")
+    }
+
+    pub fn ubuntu_tarball_candidate(&self) -> Option<PathBuf> {
+        for cand in [
+            self.ubuntu_tarball_path.clone(),
+            self.tmp_dir.join("ubuntu-24.04-rootfs.tar.xz"),
+            self.tmp_dir.join("ubuntu-24.04-rootfs.tar.gz"),
+        ] {
+            if cand.is_file() {
+                return Some(cand);
+            }
+        }
+        None
     }
 
     pub fn is_ubuntu_ready(&self) -> bool {
@@ -1753,6 +1782,44 @@ mod tests {
         assert!(profile.contains("GIT_EXEC_PATH"));
         assert!(profile.contains("PYTHONPATH"));
         assert!(profile.contains("GOROOT"));
+
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn detects_extracted_compressed_agy_and_xz_ubuntu_tarball() {
+        let base = std::env::temp_dir().join(format!(
+            "codedroid-cfg-xz-agy-{}",
+            generate_hex_token(6)
+        ));
+        let native = base.join("jni");
+        let prefix = base.join("prefix");
+        let agy_bin_dir = prefix.join("lib").join("agy-bin");
+        let tmp_dir = prefix.join("tmp");
+        fs::create_dir_all(&native).unwrap();
+        fs::create_dir_all(&agy_bin_dir).unwrap();
+        fs::create_dir_all(&tmp_dir).unwrap();
+        fs::write(native.join("libxz.so"), b"fake-xz").unwrap();
+        fs::write(agy_bin_dir.join("agy"), b"fake-extracted-agy").unwrap();
+        fs::write(tmp_dir.join("ubuntu-24.04-rootfs.tar.xz"), b"fake-xz-tar").unwrap();
+
+        let (cfg, report) = EngineConfig::initialize(EnginePathsInput {
+            native_lib_dir: native,
+            prefix_dir: prefix,
+            web_root_dir: base.join("web"),
+            extensions_dir: base.join("extensions"),
+            default_workspace_dir: base.join("workspace"),
+        })
+        .unwrap();
+
+        assert!(matches!(
+            report.agy_mode,
+            AgyRuntimeMode::NativeBinary { ref binary_path } if binary_path.ends_with("agy")
+        ));
+        assert!(cfg.xz_binary().is_some());
+        assert!(cfg
+            .ubuntu_tarball_candidate()
+            .is_some_and(|p| p.ends_with("ubuntu-24.04-rootfs.tar.xz")));
 
         let _ = fs::remove_dir_all(&base);
     }

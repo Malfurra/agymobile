@@ -18,6 +18,7 @@ import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
+import java.io.OutputStream;
 import java.nio.charset.StandardCharsets;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipInputStream;
@@ -28,9 +29,12 @@ import java.util.zip.ZipInputStream;
 public final class StorageHelper {
     private static final String ASSET_VSCODE_WEB = "vscode-web";
     private static final String ASSET_AGY = "agy";
+    private static final String ASSET_AGY_BIN = "agy-bin";
+    private static final String AGY_XZ_ASSET = "agy-bin/agy.bin.xz";
     private static final String ASSET_RUNTIMES = "runtimes";
     private static final String ASSET_UBUNTU = "ubuntu";
-    private static final String UBUNTU_ROOTFS_ASSET = "ubuntu/ubuntu-24.04-rootfs.tar.gz";
+    private static final String UBUNTU_ROOTFS_XZ_ASSET = "ubuntu/ubuntu-24.04-rootfs.tar.xz";
+    private static final String UBUNTU_ROOTFS_GZ_ASSET = "ubuntu/ubuntu-24.04-rootfs.tar.gz";
     private static final String STAMP_FILE_NAME = ".codedroid-asset-stamp";
     private static final String HEAVY_STAMP_FILE_NAME = ".codedroid-heavy-runtimes-stamp";
     private static final int COPY_BUFFER_BYTES = 128 * 1024;
@@ -127,6 +131,8 @@ public final class StorageHelper {
             extractAssetDirectory(assets, ASSET_AGY, paths.agyRuntimeDir, stamp, buffer);
         }
 
+        extractCompressedAgyBinaryIfNeeded(assets, paths, stamp, buffer, onProgress);
+
         File runtimesDir = new File(paths.prefixDir, "lib/runtimes");
         if (hasAssetEntries(assets, ASSET_RUNTIMES) && !matchesStamp(runtimesDir, stamp)) {
             onProgress.onProgress("Preparing core runtimes…");
@@ -173,6 +179,93 @@ public final class StorageHelper {
         writeUtf8File(new File(runtimesDir, HEAVY_STAMP_FILE_NAME), stamp);
     }
 
+    private static void extractCompressedAgyBinaryIfNeeded(
+            AssetManager assets,
+            SandboxPaths paths,
+            String stamp,
+            byte[] buffer,
+            ProgressCallback onProgress
+    ) throws IOException {
+        if (new File(paths.nativeLibDir, "libagy.so").isFile()) {
+            return;
+        }
+        if (!hasAssetEntries(assets, ASSET_AGY_BIN)) {
+            return;
+        }
+        File agyBinDir = new File(paths.prefixDir, "lib/agy-bin");
+        File destBin = new File(agyBinDir, "agy");
+        if (destBin.isFile() && destBin.length() > 1_000_000L && matchesStamp(agyBinDir, stamp)) {
+            destBin.setExecutable(true, false);
+            return;
+        }
+
+        File xzBin = new File(paths.nativeLibDir, "libxz.so");
+        if (!xzBin.isFile()) {
+            throw new IOException("Missing libxz.so required to unpack compressed Antigravity engine");
+        }
+        if (!agyBinDir.exists() && !agyBinDir.mkdirs()) {
+            throw new IOException("Unable to create agy-bin directory: " + agyBinDir.getAbsolutePath());
+        }
+
+        onProgress.onProgress("Unpacking Antigravity engine (first run only)…");
+
+        File partBin = new File(agyBinDir, "agy.part");
+        File errLog = new File(agyBinDir, "xz-unpack.err");
+        if (partBin.exists()) partBin.delete();
+        if (errLog.exists()) errLog.delete();
+
+        ProcessBuilder pb = new ProcessBuilder(xzBin.getAbsolutePath(), "-d", "-c");
+        pb.environment().put("LD_LIBRARY_PATH", paths.nativeLibDir.getAbsolutePath());
+        pb.environment().remove("LD_PRELOAD");
+        pb.redirectOutput(partBin);
+        pb.redirectError(errLog);
+
+        Process proc = pb.start();
+        try (InputStream assetIn = new BufferedInputStream(assets.open(AGY_XZ_ASSET), COPY_BUFFER_BYTES);
+             OutputStream procIn = new BufferedOutputStream(proc.getOutputStream(), COPY_BUFFER_BYTES)) {
+            int read;
+            while ((read = assetIn.read(buffer)) != -1) {
+                procIn.write(buffer, 0, read);
+            }
+            procIn.flush();
+        } catch (IOException ioErr) {
+            proc.destroyForcibly();
+            partBin.delete();
+            errLog.delete();
+            throw ioErr;
+        }
+
+        int exitCode;
+        try {
+            exitCode = proc.waitFor();
+        } catch (InterruptedException ie) {
+            Thread.currentThread().interrupt();
+            proc.destroyForcibly();
+            partBin.delete();
+            errLog.delete();
+            throw new IOException("Interrupted while unpacking Antigravity engine", ie);
+        }
+
+        String stderrText = errLog.isFile() ? readUtf8File(errLog).trim() : "";
+        errLog.delete();
+
+        if (exitCode != 0 || !partBin.isFile() || partBin.length() < 1_000_000L) {
+            partBin.delete();
+            throw new IOException("Failed to unpack Antigravity engine (xz exit " + exitCode + "): " + stderrText);
+        }
+
+        partBin.setExecutable(true, false);
+        if (destBin.exists()) {
+            destBin.delete();
+        }
+        if (!partBin.renameTo(destBin)) {
+            partBin.delete();
+            throw new IOException("Failed to finalize unpacked Antigravity binary");
+        }
+        destBin.setExecutable(true, false);
+        writeUtf8File(new File(agyBinDir, STAMP_FILE_NAME), stamp);
+    }
+
     private static void stageUbuntuRootfsTarballIfNeeded(
             AssetManager assets,
             SandboxPaths paths,
@@ -189,12 +282,38 @@ public final class StorageHelper {
         if (!tmpDir.exists()) {
             tmpDir.mkdirs();
         }
-        File destTar = new File(tmpDir, "ubuntu-24.04-rootfs.tar.gz");
+
+        String assetName = null;
+        String destName = null;
+        String[] entries = assets.list(ASSET_UBUNTU);
+        if (entries != null) {
+            for (String e : entries) {
+                if ("ubuntu-24.04-rootfs.tar.xz".equals(e)) {
+                    assetName = UBUNTU_ROOTFS_XZ_ASSET;
+                    destName = "ubuntu-24.04-rootfs.tar.xz";
+                    break;
+                }
+            }
+            if (assetName == null) {
+                for (String e : entries) {
+                    if ("ubuntu-24.04-rootfs.tar.gz".equals(e)) {
+                        assetName = UBUNTU_ROOTFS_GZ_ASSET;
+                        destName = "ubuntu-24.04-rootfs.tar.gz";
+                        break;
+                    }
+                }
+            }
+        }
+        if (assetName == null || destName == null) {
+            return;
+        }
+
+        File destTar = new File(tmpDir, destName);
         if (destTar.isFile() && destTar.length() > 1024 * 1024) {
             return;
         }
-        File partTar = new File(tmpDir, "ubuntu-24.04-rootfs.tar.gz.part");
-        try (InputStream in = new BufferedInputStream(assets.open(UBUNTU_ROOTFS_ASSET), COPY_BUFFER_BYTES);
+        File partTar = new File(tmpDir, destName + ".part");
+        try (InputStream in = new BufferedInputStream(assets.open(assetName), COPY_BUFFER_BYTES);
              BufferedOutputStream out = new BufferedOutputStream(new FileOutputStream(partTar), COPY_BUFFER_BYTES)) {
             int read;
             while ((read = in.read(buffer)) != -1) {
@@ -210,7 +329,7 @@ public final class StorageHelper {
         }
         if (!partTar.renameTo(destTar)) {
             partTar.delete();
-            throw new IOException("Failed to finalize staged Ubuntu 24.04 rootfs tarball");
+            throw new IOException("Failed to finalize staged Ubuntu 24.04 rootfs archive");
         }
     }
 

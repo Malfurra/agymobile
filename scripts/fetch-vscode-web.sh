@@ -24,12 +24,15 @@ cp web-app/antigravity.js "$OUT_DIR/antigravity.js"
 cp web-app/termux-terminal.js "$OUT_DIR/termux-terminal.js"
 cp web-patches/mobile-bridge.js "$OUT_DIR/mobile-bridge.js"
 
-echo "[2/3] Verifying native Antigravity CLI (agy) binary..."
-if [[ -f "$AGY_NATIVE_DEST" ]]; then
+echo "[2/3] Verifying native Antigravity CLI (agy) runtime..."
+AGY_XZ_DEST="android/app/src/arm64/assets/agy-bin/agy.bin.xz"
+if [[ -f "$AGY_XZ_DEST" ]]; then
+  echo "[OK] Compressed ARM64 agy binary ready at $AGY_XZ_DEST ($(du -h "$AGY_XZ_DEST" | cut -f1))"
+elif [[ -f "$AGY_NATIVE_DEST" ]]; then
   chmod 0755 "$AGY_NATIVE_DEST"
   echo "[OK] Native ARM64 agy binary ready at $AGY_NATIVE_DEST"
 elif [[ "${ALLOW_MISSING_AGY:-0}" != "1" ]]; then
-  echo "[WARN] Native libagy.so not present at $AGY_NATIVE_DEST (run node scripts/fetch-native-deps.mjs first)." >&2
+  echo "[WARN] Native agy binary not present at $AGY_XZ_DEST or $AGY_NATIVE_DEST (run node scripts/fetch-native-deps.mjs first)." >&2
 fi
 
 echo "[3/3] Brotli-compressing Antigravity Mobile assets..."

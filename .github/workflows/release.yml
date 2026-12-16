@@ -44,10 +44,10 @@ jobs:
           find /usr/local/lib/android/sdk/ndk -mindepth 1 -maxdepth 1 ! -name '26.3.11579264' -exec sudo rm -rf {} + 2>/dev/null || true
           df -h
 
-      - name: Install system tools (brotli, dpkg-deb, curl, zip)
+      - name: Install system tools (brotli, dpkg-deb, curl, zip, xz, 7z)
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends brotli dpkg curl ca-certificates zip
+          sudo apt-get install -y --no-install-recommends brotli dpkg curl ca-certificates zip xz-utils p7zip-full
 
       - name: Set up Go 1.23 (for pure-Go Yaegi Android runtime, full profile only)
         if: ${{ (github.event.inputs.build_profile || 'lite') == 'full' }}
@@ -114,6 +114,7 @@ jobs:
           export CARGO_TARGET_X86_64_LINUX_ANDROID_LINKER="${NDK_BIN}/x86_64-linux-android26-clang"
           export CC_x86_64_linux_android="${NDK_BIN}/x86_64-linux-android26-clang"
           export AR_x86_64_linux_android="${NDK_BIN}/llvm-ar"
+          export RUSTFLAGS="-C link-arg=-Wl,--gc-sections -C link-arg=-Wl,--icf=all"
 
           cargo build --release --target aarch64-linux-android -p vscore --lib --bin xdgopen
           mkdir -p android/app/src/main/jniLibs/arm64-v8a
@@ -210,7 +211,9 @@ jobs:
           RAW="android/app/build/outputs/apk/arm64/release/app-arm64-release-unsigned.apk"
           [[ -f "$RAW" ]] || RAW="android/app/build/outputs/apk/arm64/release/app-arm64-release.apk"
 
-          "${BT}/zipalign" -f -v 4 "$RAW" dist/Singularity-arm64-aligned.apk
+          python3 scripts/recompress-apk.py "$RAW"
+
+          "${BT}/zipalign" -f -p -v 4 "$RAW" dist/Singularity-arm64-aligned.apk
           "${BT}/apksigner" sign \
             --ks release-keys/release.keystore \
             --ks-key-alias "${KEY_ALIAS}" \
@@ -223,6 +226,7 @@ jobs:
             --out dist/Singularity-arm64.apk \
             dist/Singularity-arm64-aligned.apk
           "${BT}/apksigner" verify --verbose dist/Singularity-arm64.apk
+          ls -lh dist/Singularity-arm64.apk
           rm -rf dist/Singularity-arm64-aligned.apk dist/*.idsig android/app/build/intermediates android/app/build/outputs
 
       - name: Build & sign x86_64 Release APK (BlueStacks / Emulators)
@@ -236,7 +240,9 @@ jobs:
           RAW="android/app/build/outputs/apk/bluestacks/release/app-bluestacks-release-unsigned.apk"
           [[ -f "$RAW" ]] || RAW="android/app/build/outputs/apk/bluestacks/release/app-bluestacks-release.apk"
 
-          "${BT}/zipalign" -f -v 4 "$RAW" dist/Singularity-x86_64-aligned.apk
+          python3 scripts/recompress-apk.py "$RAW"
+
+          "${BT}/zipalign" -f -p -v 4 "$RAW" dist/Singularity-x86_64-aligned.apk
           "${BT}/apksigner" sign \
             --ks release-keys/release.keystore \
             --ks-key-alias "${KEY_ALIAS}" \
@@ -249,6 +255,7 @@ jobs:
             --out dist/Singularity-x86_64-bluestacks.apk \
             dist/Singularity-x86_64-aligned.apk
           "${BT}/apksigner" verify --verbose dist/Singularity-x86_64-bluestacks.apk
+          ls -lh dist/Singularity-x86_64-bluestacks.apk
           rm -rf dist/Singularity-x86_64-aligned.apk dist/*.idsig android/app/build/intermediates android/app/build/outputs
 
       - name: Generate SHA-256 checksums

@@ -83,12 +83,12 @@ android {
     packaging {
         jniLibs {
             useLegacyPackaging = true
-            keepDebugSymbols += listOf("**/libgo*.so", "**/libyaegi.so", "**/libagy.so", "**/libproot*.so")
+            keepDebugSymbols += listOf("**/libgo*.so", "**/libyaegi.so", "**/libproot*.so")
         }
     }
 
     androidResources {
-        noCompress += listOf("br", "wasm", "zip", "gz", "tgz")
+        noCompress += listOf("br", "wasm", "zip", "gz", "tgz", "xz", "zst")
     }
 
     lint {

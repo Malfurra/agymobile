@@ -46,7 +46,7 @@ pub struct UbuntuManager {
 impl UbuntuManager {
     pub fn new(config: Arc<EngineConfig>) -> Self {
         let ready = is_rootfs_ready(&config.ubuntu_rootfs_dir);
-        let tarball = config.ubuntu_tarball_path.is_file();
+        let tarball = config.ubuntu_tarball_candidate().is_some();
         let proot_ok = config.proot_binary().is_some();
 
         let (state, message) = if ready && proot_ok {
@@ -82,7 +82,7 @@ impl UbuntuManager {
     pub async fn status(&self) -> UbuntuStatus {
         let ready = is_rootfs_ready(&self.config.ubuntu_rootfs_dir);
         let proot_ok = self.config.proot_binary().is_some();
-        let tarball = self.config.ubuntu_tarball_path.is_file();
+        let tarball = self.config.ubuntu_tarball_candidate().is_some();
         let os_release = read_os_pretty_name(&self.config.ubuntu_rootfs_dir);
 
         let guard = self.inner.read().await;
@@ -131,7 +131,7 @@ impl UbuntuManager {
                     if *shutdown.borrow() {
                         return;
                     }
-                    if mgr.config.ubuntu_tarball_path.is_file() {
+                    if mgr.config.ubuntu_tarball_candidate().is_some() {
                         if let Err(err) = mgr.ensure_extracted().await {
                             warn!("Background Ubuntu 24.04 extraction failed: {err}");
                         }
@@ -166,12 +166,12 @@ impl UbuntuManager {
             return Err(anyhow!("PRoot binary (libproot.so) is not available"));
         }
 
-        if !self.config.ubuntu_tarball_path.is_file() {
+        let Some(tarball_path) = self.config.ubuntu_tarball_candidate() else {
             return Err(anyhow!(
                 "Ubuntu 24.04 rootfs archive is still staging at {}",
                 self.config.ubuntu_tarball_path.display()
             ));
-        }
+        };
 
         {
             let mut inner = self.inner.write().await;
@@ -180,7 +180,7 @@ impl UbuntuManager {
             inner.error = None;
         }
 
-        let res = extract_rootfs_archive(&self.config).await;
+        let res = extract_rootfs_archive(&self.config, &tarball_path).await;
         match res {
             Ok(()) => {
                 configure_ubuntu_rootfs(&self.config)?;
@@ -190,7 +190,7 @@ impl UbuntuManager {
                     format!("ubuntu-24.04-ready:{}\n", unix_now_secs()).as_bytes(),
                     0o644,
                 )?;
-                let _ = fs::remove_file(&self.config.ubuntu_tarball_path);
+                let _ = fs::remove_file(&tarball_path);
                 {
                     let mut inner = self.inner.write().await;
                     inner.state = "ready".to_string();
@@ -235,7 +235,7 @@ pub fn read_os_pretty_name(rootfs_dir: &Path) -> Option<String> {
     None
 }
 
-async fn extract_rootfs_archive(config: &EngineConfig) -> Result<()> {
+async fn extract_rootfs_archive(config: &EngineConfig, tarball: &Path) -> Result<()> {
     let rootfs = &config.ubuntu_rootfs_dir;
     if rootfs.exists() {
         let _ = fs::remove_dir_all(rootfs);
@@ -248,7 +248,7 @@ async fn extract_rootfs_archive(config: &EngineConfig) -> Result<()> {
         .or_else(|| which_system_binary("tar"))
         .ok_or_else(|| anyhow!("No tar binary found to unpack Ubuntu 24.04 rootfs"))?;
     let gzip_bin = config.gzip_binary();
-    let tarball = &config.ubuntu_tarball_path;
+    let xz_bin = config.xz_binary();
 
     // Prefer extracting through `proot --link2symlink` so hardlinks inside Ubuntu 24.04's
     // base rootfs transparently convert to symlinks on restricted Android filesystems.
@@ -256,7 +256,7 @@ async fn extract_rootfs_archive(config: &EngineConfig) -> Result<()> {
         let mut cmd = Command::new(&proot_bin);
         apply_proot_host_env(&mut cmd, config);
         cmd.arg("--link2symlink").arg(&tar_bin);
-        append_tar_extract_args(&mut cmd, gzip_bin.as_deref(), tarball, rootfs);
+        append_tar_extract_args(&mut cmd, xz_bin.as_deref(), gzip_bin.as_deref(), tarball, rootfs);
         cmd.stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
@@ -273,7 +273,7 @@ async fn extract_rootfs_archive(config: &EngineConfig) -> Result<()> {
 
     let mut cmd = Command::new(&tar_bin);
     apply_host_tool_env(&mut cmd, config);
-    append_tar_extract_args(&mut cmd, gzip_bin.as_deref(), tarball, rootfs);
+    append_tar_extract_args(&mut cmd, xz_bin.as_deref(), gzip_bin.as_deref(), tarball, rootfs);
     cmd.stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
@@ -306,6 +306,7 @@ async fn extract_rootfs_archive(config: &EngineConfig) -> Result<()> {
 
 fn append_tar_extract_args(
     cmd: &mut Command,
+    xz_bin: Option<&Path>,
     gzip_bin: Option<&Path>,
     tarball: &Path,
     rootfs: &Path,
@@ -314,7 +315,17 @@ fn append_tar_extract_args(
         .arg("--delay-directory-restore")
         .arg("--exclude=dev/*")
         .arg("--exclude=./dev/*");
-    if let Some(gz) = gzip_bin {
+    let is_xz = tarball
+        .extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| e.eq_ignore_ascii_case("xz"));
+    if is_xz {
+        if let Some(xz) = xz_bin {
+            cmd.arg(format!("--use-compress-program={}", xz.display()));
+        } else {
+            cmd.arg("-J");
+        }
+    } else if let Some(gz) = gzip_bin {
         cmd.arg(format!("--use-compress-program={}", gz.display()));
     } else {
         cmd.arg("-z");

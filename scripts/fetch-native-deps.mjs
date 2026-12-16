@@ -31,6 +31,7 @@ const LITE_TERMUX_PACKAGES = [
   'libandroid-shmem',
   'tar',
   'gzip',
+  'xz-utils',
   'busybox',
   'libacl',
   'attr',
@@ -94,8 +95,10 @@ const ABI_SPECS = {
     termuxArch: 'aarch64',
     ubuntuArch: 'arm64',
     goToolArch: 'android_arm64',
+    xzFilter: '--arm64',
     jniDir: 'android/app/src/main/jniLibs/arm64-v8a',
     ubuntuAssetDir: 'android/app/src/arm64/assets/ubuntu',
+    agyAssetDir: 'android/app/src/arm64/assets/agy-bin',
     agyManifest:
       'https://antigravity-cli-auto-updater-974169037036.us-central1.run.app/manifests/android_arm64.json',
   },
@@ -103,8 +106,10 @@ const ABI_SPECS = {
     termuxArch: 'x86_64',
     ubuntuArch: 'amd64',
     goToolArch: 'android_amd64',
+    xzFilter: '--x86',
     jniDir: 'android/app/src/bluestacks/jniLibs/x86_64',
     ubuntuAssetDir: 'android/app/src/bluestacks/assets/ubuntu',
+    agyAssetDir: 'android/app/src/bluestacks/assets/agy-bin',
     agyManifest:
       'https://antigravity-cli-auto-updater-974169037036.us-central1.run.app/manifests/linux_amd64_musl.json',
   },
@@ -262,7 +267,59 @@ function sha256File(filePath) {
   return hash.digest('hex');
 }
 
-function fetchUbuntuRootfs(abi, spec) {
+function resolveLlvmStrip() {
+  const androidHome = process.env.ANDROID_HOME || process.env.ANDROID_SDK_ROOT || '';
+  if (androidHome) {
+    const ndkRoot = path.join(androidHome, 'ndk');
+    if (fs.existsSync(ndkRoot)) {
+      const vers = fs.readdirSync(ndkRoot).sort().reverse();
+      for (const v of vers) {
+        for (const host of ['linux-x86_64', 'darwin-x86_64', 'darwin-arm64', 'windows-x86_64']) {
+          const cand = path.join(ndkRoot, v, 'toolchains/llvm/prebuilt', host, 'bin', process.platform === 'win32' ? 'llvm-strip.exe' : 'llvm-strip');
+          if (fs.existsSync(cand)) return cand;
+        }
+      }
+    }
+  }
+  return null;
+}
+
+function stripElfUnneeded(stripTool, filePath) {
+  if (!stripTool) return 0;
+  try {
+    const before = fs.statSync(filePath).size;
+    cp.execFileSync(stripTool, ['--strip-unneeded', filePath], { stdio: 'pipe' });
+    const after = fs.statSync(filePath).size;
+    return Math.max(0, before - after);
+  } catch (_) {
+    return 0;
+  }
+}
+
+function compressFileXz(srcPath, dstPath, xzFilter) {
+  const partPath = `${dstPath}.part`;
+  if (fs.existsSync(partPath)) fs.unlinkSync(partPath);
+  const args = ['-T0'];
+  if (xzFilter) args.push(xzFilter);
+  // 32 MiB dictionary gives near-optimal LZMA2 ratio on ARM64/x86_64 binaries
+  // while keeping decompression RAM capped at ~32 MiB on mobile devices.
+  args.push('--lzma2=preset=9e,dict=32MiB', '-c', srcPath);
+  const outFd = fs.openSync(partPath, 'w');
+  try {
+    const res = cp.spawnSync('xz', args, { stdio: ['ignore', outFd, 'inherit'] });
+    if (res.error) throw res.error;
+    if (res.status !== 0) throw new Error(`xz exited with status ${res.status}`);
+  } catch (err) {
+    fs.closeSync(outFd);
+    if (fs.existsSync(partPath)) fs.unlinkSync(partPath);
+    throw err;
+  }
+  fs.closeSync(outFd);
+  if (fs.existsSync(dstPath)) fs.unlinkSync(dstPath);
+  fs.renameSync(partPath, dstPath);
+}
+
+function fetchUbuntuRootfs(abi, spec, tmpRoot) {
   const curl = process.platform === 'win32' ? 'curl.exe' : 'curl';
   console.log(`\n[${abi}] Resolving latest Ubuntu 24.04 LTS (${spec.ubuntuArch}) base rootfs...`);
   const sumsText = cp.execFileSync(curl, ['-fsSL', '--retry', '3', `${UBUNTU_BASE_INDEX_URL}SHA256SUMS`], {
@@ -285,23 +342,35 @@ function fetchUbuntuRootfs(abi, spec) {
   const chosen = candidates[candidates.length - 1];
   const outDir = spec.ubuntuAssetDir;
   fs.mkdirSync(outDir, { recursive: true });
-  const outFile = path.join(outDir, 'ubuntu-24.04-rootfs.tar.gz');
-  if (fs.existsSync(outFile) && sha256File(outFile) === chosen.sha256) {
-    console.log(`[${abi}] Ubuntu 24.04 rootfs already cached (${chosen.filename}, SHA-256 verified).`);
-    return;
-  }
+  const legacyGz = path.join(outDir, 'ubuntu-24.04-rootfs.tar.gz');
+  if (fs.existsSync(legacyGz)) fs.unlinkSync(legacyGz);
+
+  const outFile = path.join(outDir, 'ubuntu-24.04-rootfs.tar.xz');
+  const dlGz = path.join(tmpRoot, chosen.filename);
+  const rawTar = path.join(tmpRoot, `ubuntu-${abi}.tar`);
+
   const url = `${UBUNTU_BASE_INDEX_URL}${chosen.filename}`;
-  console.log(`[${abi}] Downloading ${chosen.filename} -> ${outFile}...`);
-  downloadFile(url, outFile);
-  const actual = sha256File(outFile);
+  console.log(`[${abi}] Downloading ${chosen.filename}...`);
+  downloadFile(url, dlGz);
+  const actual = sha256File(dlGz);
   if (actual !== chosen.sha256) {
-    fs.unlinkSync(outFile);
+    fs.unlinkSync(dlGz);
     throw new Error(
       `[${abi}] SHA-256 mismatch for ${chosen.filename}:\n  expected: ${chosen.sha256}\n  actual:   ${actual}`
     );
   }
+  const gzSizeMb = (fs.statSync(dlGz).size / 1048576).toFixed(2);
+  console.log(`[${abi}] SHA-256 verified (${gzSizeMb} MB .tar.gz). Recompressing with xz ${spec.xzFilter}...`);
+
+  // Decompress .tar.gz to raw .tar and recompress with LZMA2 + arch BCJ filter (.tar.xz).
+  // Avoids AAPT2's legacy `.gz` asset stripping and saves ~10 MB per APK.
+  fs.writeFileSync(rawTar, zlib.gunzipSync(fs.readFileSync(dlGz)));
+  compressFileXz(rawTar, outFile, spec.xzFilter);
+  fs.unlinkSync(rawTar);
+  fs.unlinkSync(dlGz);
+
   console.log(
-    `[${abi}] Installed Ubuntu 24.04 rootfs (${(fs.statSync(outFile).size / 1048576).toFixed(2)} MB, SHA-256 verified).`
+    `[${abi}] Installed Ubuntu 24.04 rootfs -> ${outFile} (${(fs.statSync(outFile).size / 1048576).toFixed(2)} MB, down from ${gzSizeMb} MB .tar.gz).`
   );
 }
 
@@ -336,13 +405,19 @@ function fetchAgyBinary(abi, spec, tmpRoot) {
     throw new Error(`Could not locate extracted agy executable inside ${extractDir}`);
   }
 
-  const dest = path.join(spec.jniDir, 'libagy.so');
-  fs.mkdirSync(spec.jniDir, { recursive: true });
-  fs.copyFileSync(binPath, dest);
-  fs.chmodSync(dest, 0o755);
-  console.log(
-    `[${abi}] Installed ${dest} (${(fs.statSync(dest).size / 1048576).toFixed(2)} MB)`
-  );
+  // Remove any legacy uncompressed jniLibs/libagy.so to prevent duplication inside the APK
+  const legacyJni = path.join(spec.jniDir, 'libagy.so');
+  if (fs.existsSync(legacyJni)) {
+    fs.unlinkSync(legacyJni);
+  }
+
+  fs.mkdirSync(spec.agyAssetDir, { recursive: true });
+  const rawMb = (fs.statSync(binPath).size / 1048576).toFixed(2);
+  const destXz = path.join(spec.agyAssetDir, 'agy.bin.xz');
+  console.log(`[${abi}] Compressing agy (${rawMb} MB raw) with xz ${spec.xzFilter} (LZMA2 32 MiB dict)...`);
+  compressFileXz(binPath, destXz, spec.xzFilter);
+  const xzMb = (fs.statSync(destXz).size / 1048576).toFixed(2);
+  console.log(`[${abi}] Installed compressed agy -> ${destXz} (${xzMb} MB, down from ${rawMb} MB raw)`);
 }
 
 function buildLibraryIndex(libDir) {
@@ -549,6 +624,7 @@ function fetchTermuxBinaries(abi, spec, tmpRoot, pyDynloadManifest, profile) {
     { src: path.join(libexecDir, 'proot/loader'), dst: 'libprootloader.so' },
     { src: path.join(binDir, 'tar'), dst: 'libtar.so' },
     { src: path.join(binDir, 'gzip'), dst: 'libgzip.so' },
+    { src: path.join(binDir, 'xz'), dst: 'libxz.so' },
     { src: path.join(binDir, 'busybox'), dst: 'libbusybox.so' },
   ];
 
@@ -658,6 +734,20 @@ function fetchTermuxBinaries(abi, spec, tmpRoot, pyDynloadManifest, profile) {
     }
   }
 
+  // Strip unneeded ELF symbol tables/debug sections from Termux libs & binaries
+  // (skipping libprootloader.so & Go compiler binaries which rely on internal sections)
+  const stripTool = resolveLlvmStrip();
+  let strippedBytes = 0;
+  if (stripTool) {
+    for (const [name, filePath] of installed.entries()) {
+      if (name === 'libprootloader.so' || name.startsWith('libgo')) continue;
+      strippedBytes += stripElfUnneeded(stripTool, filePath);
+    }
+    console.log(
+      `[${abi}] Stripped unneeded ELF symbols via llvm-strip (saved ${(strippedBytes / 1048576).toFixed(2)} MB raw).`
+    );
+  }
+
   // Final verification pass: ensure every installed ELF has 100% satisfied DT_NEEDED
   for (const [name, filePath] of installed.entries()) {
     for (const needed of readElfNeeded(filePath)) {
@@ -688,7 +778,7 @@ try {
   for (const abi of abis) {
     const spec = ABI_SPECS[abi];
     fetchTermuxBinaries(abi, spec, tmpRoot, pyDynloadManifest, profile);
-    fetchUbuntuRootfs(abi, spec);
+    fetchUbuntuRootfs(abi, spec, tmpRoot);
     fetchAgyBinary(abi, spec, tmpRoot);
   }
 
