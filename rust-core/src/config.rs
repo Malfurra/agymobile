@@ -45,6 +45,10 @@ const MANAGED_NATIVE_BINARIES: &[(&str, &str)] = &[
     ("rg", "librg.so"),
     ("git", "libgit.so"),
     ("bash", "libbash.so"),
+    ("proot", "libproot.so"),
+    ("tar", "libtar.so"),
+    ("gzip", "libgzip.so"),
+    ("busybox", "libbusybox.so"),
     ("python3", "libpython3.so"),
     ("python", "libpython3.so"),
     ("go", "libgo.so"),
@@ -266,6 +270,9 @@ pub struct EngineConfig {
     pub home_dir: PathBuf,
     pub tmp_dir: PathBuf,
     pub attachments_dir: PathBuf,
+    pub ubuntu_rootfs_dir: PathBuf,
+    pub ubuntu_proc_dir: PathBuf,
+    pub ubuntu_tarball_path: PathBuf,
     pub web_root_dir: PathBuf,
     pub extensions_dir: PathBuf,
     pub default_workspace_dir: PathBuf,
@@ -317,6 +324,9 @@ impl EngineConfig {
         let home_dir = prefix_dir.join("home");
         let tmp_dir = prefix_dir.join("tmp");
         let attachments_dir = tmp_dir.join("attachments");
+        let ubuntu_rootfs_dir = prefix_dir.join("ubuntu-24.04");
+        let ubuntu_proc_dir = etc_dir.join("ubuntu-proc");
+        let ubuntu_tarball_path = tmp_dir.join("ubuntu-24.04-rootfs.tar.gz");
 
         for dir in [
             &prefix_dir,
@@ -365,6 +375,9 @@ impl EngineConfig {
             home_dir,
             tmp_dir,
             attachments_dir,
+            ubuntu_rootfs_dir,
+            ubuntu_proc_dir,
+            ubuntu_tarball_path,
             web_root_dir,
             extensions_dir,
             default_workspace_dir,
@@ -565,6 +578,27 @@ impl EngineConfig {
 
     pub fn yaegi_binary(&self) -> Option<PathBuf> {
         self.resolve_managed_binary("libyaegi.so", "yaegi")
+    }
+
+    pub fn proot_binary(&self) -> Option<PathBuf> {
+        self.resolve_managed_binary("libproot.so", "proot")
+    }
+
+    pub fn proot_loader_binary(&self) -> Option<PathBuf> {
+        let candidate = self.native_lib_dir.join("libprootloader.so");
+        candidate.is_file().then_some(candidate)
+    }
+
+    pub fn tar_binary(&self) -> Option<PathBuf> {
+        self.resolve_managed_binary("libtar.so", "tar")
+    }
+
+    pub fn gzip_binary(&self) -> Option<PathBuf> {
+        self.resolve_managed_binary("libgzip.so", "gzip")
+    }
+
+    pub fn is_ubuntu_ready(&self) -> bool {
+        self.proot_binary().is_some() && crate::ubuntu::is_rootfs_ready(&self.ubuntu_rootfs_dir)
     }
 
     fn git_exec_dir(&self) -> PathBuf {

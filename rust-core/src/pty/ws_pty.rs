@@ -28,6 +28,8 @@ pub struct WsPtyQuery {
     pub rows: Option<u16>,
     #[serde(default = "default_true")]
     pub replay: bool,
+    #[serde(default)]
+    pub shell_mode: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -123,7 +125,7 @@ async fn upgrade_pty_ws(
     ws: WebSocketUpgrade,
 ) -> Result<Response, PtyError> {
     let session = manager
-        .get_or_create_session(&session_id, query.cwd, query.cols, query.rows)
+        .get_or_create_session(&session_id, query.cwd, query.cols, query.rows, query.shell_mode)
         .await?;
     Ok(ws.on_upgrade(move |socket| serve_pty_socket(socket, session, query.replay)))
 }

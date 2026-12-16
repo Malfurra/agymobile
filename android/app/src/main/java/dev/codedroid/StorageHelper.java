@@ -29,6 +29,8 @@ public final class StorageHelper {
     private static final String ASSET_VSCODE_WEB = "vscode-web";
     private static final String ASSET_AGY = "agy";
     private static final String ASSET_RUNTIMES = "runtimes";
+    private static final String ASSET_UBUNTU = "ubuntu";
+    private static final String UBUNTU_ROOTFS_ASSET = "ubuntu/ubuntu-24.04-rootfs.tar.gz";
     private static final String STAMP_FILE_NAME = ".codedroid-asset-stamp";
     private static final String HEAVY_STAMP_FILE_NAME = ".codedroid-heavy-runtimes-stamp";
     private static final int COPY_BUFFER_BYTES = 128 * 1024;
@@ -134,6 +136,12 @@ public final class StorageHelper {
 
     public static void ensureHeavyRuntimesExtracted(Context context, SandboxPaths paths) throws IOException {
         AssetManager assets = context.getAssets();
+        byte[] buffer = new byte[COPY_BUFFER_BYTES];
+
+        // Stage bundled Ubuntu 24.04 LTS base rootfs tarball in background when not yet installed.
+        // Preserves user-installed apt packages across app updates when `.ubuntu-ready` exists.
+        stageUbuntuRootfsTarballIfNeeded(assets, paths, buffer);
+
         if (!hasAssetEntries(assets, ASSET_RUNTIMES)) {
             return;
         }
@@ -150,7 +158,6 @@ public final class StorageHelper {
         if (children == null) {
             return;
         }
-        byte[] buffer = new byte[COPY_BUFFER_BYTES];
         for (String child : children) {
             String assetPath = ASSET_RUNTIMES + "/" + child;
             if ("go-stdlib.zip".equals(child)) {
@@ -164,6 +171,47 @@ public final class StorageHelper {
             }
         }
         writeUtf8File(new File(runtimesDir, HEAVY_STAMP_FILE_NAME), stamp);
+    }
+
+    private static void stageUbuntuRootfsTarballIfNeeded(
+            AssetManager assets,
+            SandboxPaths paths,
+            byte[] buffer
+    ) throws IOException {
+        if (!hasAssetEntries(assets, ASSET_UBUNTU)) {
+            return;
+        }
+        File ubuntuReadyStamp = new File(paths.prefixDir, "ubuntu-24.04/.ubuntu-ready");
+        if (ubuntuReadyStamp.isFile()) {
+            return;
+        }
+        File tmpDir = new File(paths.prefixDir, "tmp");
+        if (!tmpDir.exists()) {
+            tmpDir.mkdirs();
+        }
+        File destTar = new File(tmpDir, "ubuntu-24.04-rootfs.tar.gz");
+        if (destTar.isFile() && destTar.length() > 1024 * 1024) {
+            return;
+        }
+        File partTar = new File(tmpDir, "ubuntu-24.04-rootfs.tar.gz.part");
+        try (InputStream in = new BufferedInputStream(assets.open(UBUNTU_ROOTFS_ASSET), COPY_BUFFER_BYTES);
+             BufferedOutputStream out = new BufferedOutputStream(new FileOutputStream(partTar), COPY_BUFFER_BYTES)) {
+            int read;
+            while ((read = in.read(buffer)) != -1) {
+                out.write(buffer, 0, read);
+            }
+            out.flush();
+        } catch (IOException err) {
+            partTar.delete();
+            throw err;
+        }
+        if (destTar.exists()) {
+            destTar.delete();
+        }
+        if (!partTar.renameTo(destTar)) {
+            partTar.delete();
+            throw new IOException("Failed to finalize staged Ubuntu 24.04 rootfs tarball");
+        }
     }
 
     public static void clearStaleAttachments(File attachmentsDir) {

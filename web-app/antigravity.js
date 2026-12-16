@@ -62,13 +62,83 @@
   }
 
   const SEND_SVG =
-    '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M12 19V5"/><path d="m5 12 7-7 7 7"/></svg>';
+    '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M12 19V5"/><path d="m5 12 7-7 7 7"/></svg>';
 
   const STOP_SVG =
-    '<svg width="13" height="13" viewBox="0 0 24 24" fill="currentColor"><rect x="4" y="4" width="16" height="16" rx="3"/></svg>';
+    '<svg width="12" height="12" viewBox="0 0 24 24" fill="currentColor"><rect x="4" y="4" width="16" height="16" rx="3"/></svg>';
 
   const COPY_SVG =
-    '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>';
+    '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>';
+
+  const RETRY_SVG =
+    '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><polyline points="21 3 21 9 15 9"/></svg>';
+
+  const THUMB_UP_SVG =
+    '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M7 10v12"/><path d="M15 5.88 14 10h5.83a2 2 0 0 1 1.92 2.56l-2.33 8A2 2 0 0 1 17.5 22H4a2 2 0 0 1-2-2v-8a2 2 0 0 1 2-2h2.76a2 2 0 0 0 1.79-1.11L12 2a3.13 3.13 0 0 1 3 3.88Z"/></svg>';
+
+  const THUMB_DOWN_SVG =
+    '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M17 14V2"/><path d="M9 18.12 10 14H4.17a2 2 0 0 1-1.92-2.56l2.33-8A2 2 0 0 1 6.5 2H20a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2h-2.76a2 2 0 0 0-1.79 1.11L12 22a3.13 3.13 0 0 1-3-3.88Z"/></svg>';
+
+  const FOLDER_SVG =
+    '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg>';
+
+  const CHECK_CIRCLE_SVG =
+    '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="m9 12 2 2 4-4"/></svg>';
+
+  const CIRCLE_SVG =
+    '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><circle cx="12" cy="12" r="8.5"/></svg>';
+
+  const GAUGE_SVG =
+    '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 14l4-4"/><path d="M3.34 19a10 10 0 1 1 17.32 0"/></svg>';
+
+  const DOT_MATRIX_HTML = '<span class="agy-dot-matrix" aria-hidden="true"><i></i><i></i><i></i><i></i></span>';
+
+  function renderMonochromeWelcomeLogoSvg(uid) {
+    const gId = 'sg-mono-' + uid;
+    return (
+      '<svg viewBox="0 0 64 64" fill="none" aria-hidden="true">' +
+        '<defs>' +
+          '<linearGradient id="' + gId + '" x1="32" y1="8" x2="32" y2="56" gradientUnits="userSpaceOnUse">' +
+            '<stop offset="0%" stop-color="#3c3c44"/>' +
+            '<stop offset="55%" stop-color="#27272d"/>' +
+            '<stop offset="100%" stop-color="#141418"/>' +
+          '</linearGradient>' +
+        '</defs>' +
+        '<path d="' + SINGULARITY_S_PATH + '" fill="url(#' + gId + ')"/>' +
+      '</svg>'
+    );
+  }
+
+  function renderProviderIconSvg(modelId) {
+    const lower = String(modelId || '').toLowerCase();
+    if (lower.includes('claude') || lower.includes('sonnet') || lower.includes('opus') || lower.includes('haiku')) {
+      return (
+        '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" aria-hidden="true">' +
+          '<g stroke="#e07a5f" stroke-width="2" stroke-linecap="round">' +
+            '<line x1="12" y1="3" x2="12" y2="21"/>' +
+            '<line x1="3" y1="12" x2="21" y2="12"/>' +
+            '<line x1="5.6" y1="5.6" x2="18.4" y2="18.4"/>' +
+            '<line x1="18.4" y1="5.6" x2="5.6" y2="18.4"/>' +
+          '</g>' +
+        '</svg>'
+      );
+    }
+    if (lower.includes('orchestrat')) {
+      return '<span style="display:inline-block;width:14px;height:14px"></span>';
+    }
+    return (
+      '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" aria-hidden="true">' +
+        '<defs>' +
+          '<linearGradient id="gstar-' + lower.replace(/[^a-z0-9]/g, '') + '" x1="4" y1="4" x2="20" y2="20" gradientUnits="userSpaceOnUse">' +
+            '<stop offset="0%" stop-color="#4285F4"/>' +
+            '<stop offset="55%" stop-color="#60A5FA"/>' +
+            '<stop offset="100%" stop-color="#F59E0B"/>' +
+          '</linearGradient>' +
+        '</defs>' +
+        '<path d="M12 2.5C13.3 8.1 15.9 10.7 21.5 12C15.9 13.3 13.3 15.9 12 21.5C10.7 15.9 8.1 13.3 2.5 12C8.1 10.7 10.7 8.1 12 2.5Z" fill="url(#gstar-' + lower.replace(/[^a-z0-9]/g, '') + ')"/>' +
+      '</svg>'
+    );
+  }
 
   const FALLBACK_MODELS = [
     { id: 'auto', label: 'Auto', provider: 'antigravity', description: 'Automatic best model for your Google plan', supported_efforts: [] },
@@ -86,7 +156,7 @@
     { id: 'low', label: 'Low' },
     { id: 'medium', label: 'Medium' },
     { id: 'high', label: 'High' },
-    { id: 'xhigh', label: 'Extra' }
+    { id: 'xhigh', label: 'Extra High' }
   ];
 
   const SLASH_WORKFLOWS = [
@@ -154,7 +224,15 @@
     mention: { active: false, start: 0, end: 0, query: '', items: [], index: 0, timer: null, controller: null },
     slash: { active: false, query: '', items: [], index: 0 },
     activePopover: null,
+    activeSubPopover: null, // null | 'effort' | 'usage'
+    effortTargetModel: null,
     accountMenuOpen: false,
+    snowHidden: window.localStorage.getItem('singularity_hide_snow') === '1',
+    snowRafId: null,
+    snowParticles: [],
+    stepTimerId: null,
+    termux: null,
+    ubuntuStatus: null,
     diffMode: window.innerWidth <= 720 ? 'unified' : 'split',
     currentDiff: null,
     toastTimer: null,
@@ -547,12 +625,31 @@
   /* =========================================================================
    * Markdown & Diff Utilities
    * ========================================================================= */
+  function renderInlineCodeToken(rawCode) {
+    const unescaped = rawCode.replace(/&amp;/g, '&').replace(/&lt;/g, '<').replace(/&gt;/g, '>');
+    const isDir = /^[A-Za-z0-9_.\-/]+\/$/.test(unescaped) && unescaped.length <= 42;
+    const isFile = !isDir && /^[A-Za-z0-9_.\-/]+\.[A-Za-z0-9]{1,8}$/.test(unescaped) && unescaped.length <= 48;
+    if (isDir) {
+      return '<span class="agy-file-pill"><span class="agy-file-pill-ico is-dir">&#x1F4C1;</span>' + rawCode + '</span>';
+    }
+    if (isFile) {
+      const ext = unescaped.split('.').pop().toLowerCase();
+      let ico = '&lt;/&gt;';
+      let cls = 'is-code';
+      if (['sh', 'bash', 'zsh'].includes(ext)) { ico = '&gt;_'; cls = 'is-sh'; }
+      else if (['sql', 'db', 'sqlite'].includes(ext)) { ico = '&#x25A4;'; cls = 'is-db'; }
+      else if (['json', 'toml', 'yaml', 'yml', 'env'].includes(ext)) { ico = '&#x25B2;'; cls = 'is-json'; }
+      return '<span class="agy-file-pill"><span class="agy-file-pill-ico ' + cls + '">' + ico + '</span>' + rawCode + '</span>';
+    }
+    return '<code>' + rawCode + '</code>';
+  }
+
   function renderInlineMarkdown(text) {
     let out = escapeHtml(text);
     const codeTokens = [];
     out = out.replace(/`([^`\n]+)`/g, (_, code) => {
       const idx = codeTokens.length;
-      codeTokens.push('<code>' + code + '</code>');
+      codeTokens.push(renderInlineCodeToken(code));
       return '\u0000CODE' + idx + '\u0000';
     });
     out = out.replace(/\[([^\]]+)\]\(([^)\s]+)\)/g, (_, label, rawUrl) => {
@@ -728,43 +825,39 @@
     els.sidebar = id('agy-sidebar');
     els.brandMark = id('agy-brand-mark');
     els.sbClose = id('agy-sb-close');
+    els.sbSearchToggle = id('agy-sb-search-toggle');
+    els.sbSearchBox = id('agy-sb-search-box');
     els.sbNew = id('agy-sb-new');
     els.btnClone = id('agy-btn-clone');
     els.btnSwitchWs = id('agy-btn-switch-ws');
-    els.wsCard = id('agy-ws-card');
-    els.sbWsName = id('agy-sb-ws-name');
-    els.sbWsPath = id('agy-sb-ws-path');
     els.btnStorage = id('agy-btn-storage');
     els.sbPortDot = id('agy-sb-port-dot');
     els.sbFilesCount = id('agy-sb-files-count');
     els.sbSearch = id('agy-sb-search');
     els.sbThreads = id('agy-sb-threads');
-    els.sbUsage = id('agy-sb-usage');
     els.sbUpdateBtn = id('agy-sb-update-btn');
     els.sbUpdateText = id('agy-sb-update-text');
     els.sbUpdateVer = id('agy-sb-update-ver');
     els.sbUpdateDot = id('agy-sb-update-dot');
-    els.sbTierPill = id('agy-sb-tier-pill');
-    els.sbQuotaFill = id('agy-sb-quota-fill');
-    els.sbQuotaSub = id('agy-sb-quota-sub');
     els.sbSettings = id('agy-sb-settings');
 
     els.btnSidebar = id('agy-btn-sidebar');
     els.btnThreadMenu = id('agy-btn-thread-menu');
     els.threadTitle = id('agy-thread-title');
     els.topbarWs = id('agy-topbar-ws');
+    els.bcSep = id('agy-bc-sep');
+    els.topUpdatePill = id('agy-top-update-pill');
+    els.topUpdateText = id('agy-top-update-text');
     els.livePortPill = id('agy-live-port-pill');
     els.livePortText = id('agy-live-port-text');
-    els.btnUsageTop = id('agy-btn-usage-top');
+    els.btnTerminalTop = id('agy-btn-terminal-top');
     els.btnAux = id('agy-btn-aux');
     els.auxBadge = id('agy-aux-badge');
-    els.btnNewTop = id('agy-btn-new-top');
     els.btnAccount = id('agy-btn-account');
     els.avatar = id('agy-avatar');
     els.avatarImg = id('agy-avatar-img');
     els.avatarLetter = id('agy-avatar-letter');
     els.statusDot = id('agy-status-dot');
-    els.topTierPill = id('agy-top-tier-pill');
     els.topPopover = id('agy-top-popover');
 
     els.toast = id('agy-toast');
@@ -781,18 +874,21 @@
 
     els.canvas = id('agy-canvas');
     els.stream = id('agy-stream');
+    els.bottomDock = id('agy-bottom-dock');
+    els.snowCanvas = id('agy-snow-canvas');
+    els.btnHideSnow = id('agy-btn-hide-snow');
+    els.composerBox = id('agy-composer-box');
     els.reviewBar = id('agy-review-bar');
+    els.popoverHost = id('agy-popover-host');
     els.popover = id('agy-popover');
-    els.ctxWs = id('agy-ctx-ws');
-    els.ctxWsName = id('agy-ctx-ws-name');
-    els.ctxLocalhost = id('agy-ctx-localhost');
-    els.ctxLocalhostLabel = id('agy-ctx-localhost-label');
+    els.subpopover = id('agy-subpopover');
     els.chips = id('agy-chips');
     els.prompt = id('agy-prompt');
     els.btnAttach = id('agy-btn-attach');
     els.btnMode = id('agy-btn-mode');
     els.modeLabel = id('agy-mode-label');
     els.btnModel = id('agy-btn-model');
+    els.modelIco = id('agy-model-ico');
     els.modelLabel = id('agy-model-label');
     els.effortLabel = id('agy-effort-label');
     els.btnSend = id('agy-btn-send');
@@ -805,6 +901,7 @@
     els.paneFiles = id('agy-pane-files');
     els.paneTerminal = id('agy-pane-terminal');
     els.paneRun = id('agy-pane-run');
+    els.termuxMount = id('agy-termux-mount');
 
     els.prevPortsList = id('agy-prev-ports-list');
     els.prevScanBtn = id('agy-prev-scan-btn');
@@ -842,16 +939,6 @@
     els.editorSave = id('agy-editor-save');
     els.editorTextarea = id('agy-editor-textarea');
 
-    els.termCtrlC = id('agy-term-ctrlc');
-    els.termKeysBtn = id('agy-term-keys-btn');
-    els.termRestart = id('agy-term-restart');
-    els.termPortBanner = id('agy-term-port-banner');
-    els.termPortMsg = id('agy-term-port-msg');
-    els.termPortOpen = id('agy-term-port-open');
-    els.termOutput = id('agy-term-output');
-    els.termForm = id('agy-term-form');
-    els.termInput = id('agy-term-input');
-
     els.runTarget = id('agy-run-target');
     els.runRescan = id('agy-run-rescan');
     els.runCustomRow = id('agy-run-custom-row');
@@ -872,6 +959,103 @@
 
     els.brandMark.innerHTML = renderSingularityLogoSvg('brand');
     els.lockLogo.innerHTML = renderSingularityLogoSvg('lock');
+  }
+
+  /* =========================================================================
+   * 1:1 Antigravity PC Composer Snow Effect (30fps GPU-Light Canvas)
+   * ========================================================================= */
+  function setSnowHidden(hidden) {
+    state.snowHidden = Boolean(hidden);
+    try {
+      if (state.snowHidden) window.localStorage.setItem('singularity_hide_snow', '1');
+      else window.localStorage.removeItem('singularity_hide_snow');
+    } catch (_) {}
+    if (els.bottomDock) els.bottomDock.classList.toggle('no-snow', state.snowHidden);
+    if (els.composerBox) els.composerBox.classList.toggle('has-snow', !state.snowHidden);
+    if (state.snowHidden && state.snowRafId) {
+      cancelAnimationFrame(state.snowRafId);
+      state.snowRafId = null;
+    } else if (!state.snowHidden) {
+      startSnowLoop();
+    }
+  }
+
+  function startSnowLoop() {
+    if (state.snowHidden || state.snowRafId || !els.snowCanvas) return;
+    const canvas = els.snowCanvas;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+
+    const ensureParticles = (w, h) => {
+      const target = w < 520 ? 24 : 36;
+      while (state.snowParticles.length < target) {
+        state.snowParticles.push({
+          x: Math.random() * w,
+          y: Math.random() * h,
+          r: 0.7 + Math.random() * 1.35,
+          vy: 14 + Math.random() * 20,
+          vx: (Math.random() - 0.5) * 10,
+          phase: Math.random() * Math.PI * 2,
+          alpha: 0.28 + Math.random() * 0.58
+        });
+      }
+    };
+
+    let lastTs = 0;
+    const tick = (ts) => {
+      state.snowRafId = null;
+      if (state.snowHidden || document.visibilityState !== 'visible') return;
+      if (lastTs && ts - lastTs < 33) {
+        state.snowRafId = requestAnimationFrame(tick);
+        return;
+      }
+      const dt = lastTs ? Math.min(0.08, (ts - lastTs) / 1000) : 0.033;
+      lastTs = ts;
+
+      const w = canvas.clientWidth || 360;
+      const h = canvas.clientHeight || 210;
+      const dpr = Math.min(1.5, window.devicePixelRatio || 1);
+      if (canvas.width !== Math.floor(w * dpr) || canvas.height !== Math.floor(h * dpr)) {
+        canvas.width = Math.floor(w * dpr);
+        canvas.height = Math.floor(h * dpr);
+      }
+      ensureParticles(w, h);
+
+      ctx.save();
+      ctx.scale(dpr, dpr);
+      ctx.clearRect(0, 0, w, h);
+
+      const boxRect = els.composerBox ? els.composerBox.getBoundingClientRect() : null;
+      const canvasRect = canvas.getBoundingClientRect();
+      const landY = boxRect ? Math.max(40, boxRect.top - canvasRect.top + 8) : (h - 72);
+
+      for (let i = 0; i < state.snowParticles.length; i++) {
+        const p = state.snowParticles[i];
+        p.phase += dt * 1.4;
+        p.y += p.vy * dt;
+        p.x += (p.vx + Math.sin(p.phase) * 7) * dt;
+        if (p.y > landY + 18) {
+          p.y = -4;
+          p.x = Math.random() * w;
+        }
+        if (p.x < -6) p.x = w + 4;
+        if (p.x > w + 6) p.x = -4;
+
+        let fade = 1;
+        if (p.y < 28) fade = Math.max(0, p.y / 28);
+        else if (p.y > landY) fade = Math.max(0, 1 - (p.y - landY) / 18);
+
+        ctx.globalAlpha = p.alpha * fade;
+        ctx.fillStyle = '#ffffff';
+        ctx.beginPath();
+        ctx.arc(p.x, p.y, p.r, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      ctx.restore();
+      state.snowRafId = requestAnimationFrame(tick);
+    };
+
+    state.snowRafId = requestAnimationFrame(tick);
   }
 
   function showToast(message, isError) {
@@ -963,16 +1147,14 @@
   function updateWorkspaceLabels() {
     const ws = getWorkspace() || '/workspace';
     const name = basename(ws);
-    els.sbWsName.textContent = name;
-    els.sbWsPath.textContent = ws;
-    els.topbarWs.textContent = name;
-    els.ctxWsName.textContent = name;
+    if (els.topbarWs) els.topbarWs.textContent = name;
     if (window.AndroidHost && typeof window.AndroidHost.hasAllFilesAccess === 'function') {
       try {
         const has = window.AndroidHost.hasAllFilesAccess();
-        els.btnStorage.classList.toggle('is-hidden', Boolean(has));
+        if (els.btnStorage) els.btnStorage.classList.toggle('is-hidden', Boolean(has));
       } catch (_) {}
     }
+    renderSidebarThreads();
   }
 
   /* =========================================================================
@@ -1006,13 +1188,16 @@
         effort: t.effort,
         attachmentLabels: t.attachmentLabels,
         status: t.status === 'running' ? 'completed' : t.status,
+        createdAt: t.createdAt || Date.now(),
         output: t.output,
         stderr: t.stderr,
         thinking: t.thinking,
+        steps: Array.isArray(t.steps) ? t.steps : [],
         tools: (t.tools || []).map((tl) => Object.assign({}, tl, { done: true })),
         files: t.files,
         errors: t.errors,
         usage: t.usage || null,
+        feedback: t.feedback || null,
         exitCode: t.exitCode,
         durationMs: t.durationMs
       }))
@@ -1025,37 +1210,87 @@
     renderSidebarThreads();
   }
 
+  function formatRelativeAge(ts) {
+    if (!ts) return '';
+    const secs = Math.max(0, Math.floor((Date.now() - Number(ts)) / 1000));
+    if (secs < 60) return 'now';
+    const mins = Math.floor(secs / 60);
+    if (mins < 60) return mins + 'm';
+    const hrs = Math.floor(mins / 60);
+    if (hrs < 24) return hrs + 'h';
+    return Math.floor(hrs / 24) + 'd';
+  }
+
   function updateThreadTitle() {
-    if (state.turns.length > 0) {
+    const hasTurns = state.turns.length > 0;
+    if (hasTurns) {
       const first = (state.turns[0].prompt || '').replace(/\s+/g, ' ').trim();
-      els.threadTitle.textContent = first ? first.slice(0, 38) + (first.length > 38 ? '…' : '') : 'Conversation';
+      els.threadTitle.textContent = first ? first.slice(0, 40) + (first.length > 40 ? '…' : '') : 'Conversation';
     } else {
-      els.threadTitle.textContent = 'New Conversation';
+      els.threadTitle.textContent = '';
     }
+    if (els.bcSep) els.bcSep.classList.toggle('is-hidden', !hasTurns);
+    if (els.threadTitle) els.threadTitle.classList.toggle('is-hidden', !hasTurns);
   }
 
   function renderSidebarThreads() {
     const q = (state.threadFilter || '').trim().toLowerCase();
-    const filtered = state.threads.filter((th) => !q || (th.title || '').toLowerCase().includes(q));
-    if (filtered.length === 0) {
-      els.sbThreads.innerHTML = '<div class="agy-note" style="padding:14px 6px;font-size:12px">' +
-        (q ? 'No matching conversations.' : 'Belum ada percakapan tersimpan.') + '</div>';
-      return;
+    const curWs = getWorkspace() || '/workspace';
+    const curWsName = basename(curWs);
+
+    // Combine saved threads + live unsaved running thread so active spinner shows in sidebar 1:1
+    const all = state.threads.slice();
+    if (state.turns.length > 0 && !all.some((t) => t.id === state.currentThreadId)) {
+      const firstPrompt = (state.turns[0].prompt || 'Conversation').replace(/\s+/g, ' ').trim().slice(0, 48);
+      all.unshift({
+        id: state.currentThreadId || '__live__',
+        workspace: curWs,
+        title: firstPrompt || 'Conversation',
+        updatedAt: Date.now(),
+        turns: state.turns
+      });
     }
-    els.sbThreads.innerHTML = filtered.map((th) => {
-      const active = th.id === state.currentThreadId;
-      const count = Array.isArray(th.turns) ? th.turns.length : 0;
-      const wsLabel = th.workspace ? basename(th.workspace) : '';
-      return (
-        '<div class="agy-thread-item' + (active ? ' is-active' : '') + '" data-open-thread="' + escapeHtml(th.id) + '" role="button" tabindex="0">' +
-          '<div class="agy-thread-item-main">' +
-            '<span class="agy-thread-item-title">' + escapeHtml(th.title) + '</span>' +
-            '<span class="agy-thread-item-sub">' + count + ' msg' + (wsLabel ? ' · ' + escapeHtml(wsLabel) : '') + '</span>' +
-          '</div>' +
-          '<button type="button" class="agy-thread-del" data-del-thread="' + escapeHtml(th.id) + '" title="Delete">&times;</button>' +
+
+    const filtered = all.filter((th) => !q || (th.title || '').toLowerCase().includes(q) || basename(th.workspace || curWs).toLowerCase().includes(q));
+    const groups = new Map();
+    groups.set(curWsName, { name: curWsName, path: curWs, items: [] });
+
+    filtered.forEach((th) => {
+      const p = th.workspace || curWs;
+      const name = basename(p);
+      if (!groups.has(name)) groups.set(name, { name, path: p, items: [] });
+      groups.get(name).items.push(th);
+    });
+
+    const htmlParts = [];
+    groups.forEach((grp) => {
+      if (q && grp.items.length === 0) return;
+      htmlParts.push(
+        '<div class="agy-proj-group">' +
+          '<button type="button" class="agy-proj-head" data-switch-proj="' + escapeHtml(grp.path) + '">' +
+            FOLDER_SVG +
+            '<span class="agy-proj-name">' + escapeHtml(grp.name) + '</span>' +
+          '</button>' +
+          grp.items.map((th) => {
+            const isCurrent = th.id === state.currentThreadId || (th.id === '__live__' && state.turns.length > 0);
+            const isRunning = isCurrent && Boolean(state.activeRunId);
+            const rightBadge = isRunning
+              ? DOT_MATRIX_HTML
+              : '<span class="agy-thread-age">' + escapeHtml(formatRelativeAge(th.updatedAt)) + '</span>';
+            return (
+              '<div class="agy-thread-item' + (isCurrent ? ' is-active' : '') + '" data-open-thread="' + escapeHtml(th.id) + '" role="button" tabindex="0">' +
+                '<span class="agy-thread-item-title">' + escapeHtml(th.title) + '</span>' +
+                '<span class="agy-thread-meta-right">' +
+                  rightBadge +
+                  (th.id !== '__live__' ? '<button type="button" class="agy-thread-del" data-del-thread="' + escapeHtml(th.id) + '" title="Delete">&times;</button>' : '') +
+                '</span>' +
+              '</div>'
+            );
+          }).join('') +
         '</div>'
       );
-    }).join('');
+    });
+    els.sbThreads.innerHTML = htmlParts.join('');
   }
 
   function startNewConversation() {
@@ -1135,41 +1370,9 @@
   }
 
   function updateSidebarMiniQuota() {
-    const authed = Boolean(state.auth && state.auth.authenticated);
-    if (!authed) {
-      els.sbTierPill.classList.add('is-hidden');
-      els.sbQuotaFill.style.width = '0%';
-      els.sbQuotaSub.textContent = 'Sign in to view live quotas';
-      return;
-    }
-    const tier = resolveEffectiveTier(state.usageData);
-    els.sbTierPill.textContent = tier.short;
-    els.sbTierPill.className = 'agy-tier-pill ' + tier.cls;
-
-    let minPct = null;
-    let resetHint = '';
-    if (state.usageData && Array.isArray(state.usageData.groups)) {
-      state.usageData.groups.forEach((grp) => {
-        (grp.limits || []).forEach((lim) => {
-          if (typeof lim.remaining_percent === 'number' && Number.isFinite(lim.remaining_percent)) {
-            if (minPct === null || lim.remaining_percent < minPct) {
-              minPct = lim.remaining_percent;
-              resetHint = lim.reset_text || '';
-            }
-          }
-        });
-      });
-    }
-    if (minPct !== null) {
-      const clamped = Math.max(0, Math.min(100, minPct));
-      els.sbQuotaFill.style.width = clamped + '%';
-      els.sbQuotaFill.className = 'agy-quota-mini-fill' + (clamped <= 10 ? ' is-low' : (clamped < 30 ? ' is-warn' : ''));
-      const fmtHint = formatResetTime(resetHint, true);
-      els.sbQuotaSub.textContent = clamped.toFixed(0) + '% remaining' + (fmtHint ? ' · ' + fmtHint : '');
-    } else {
-      els.sbQuotaFill.style.width = '100%';
-      els.sbQuotaFill.className = 'agy-quota-mini-fill';
-      els.sbQuotaSub.textContent = tier.full + ' · Tap to view Models & Quota';
+    // Usage is displayed 1:1 inside Model Popover -> View Usage card
+    if (state.activePopover === 'models' && state.activeSubPopover === 'usage') {
+      renderUsageSubPopover();
     }
   }
 
@@ -1180,8 +1383,6 @@
 
     els.lockScreen.classList.toggle('is-hidden', authed);
     els.canvas.classList.toggle('is-hidden', !authed);
-    els.btnUsageTop.classList.toggle('is-hidden', !authed);
-    els.btnNewTop.classList.toggle('is-hidden', !authed);
 
     const identity = auth.display_name || auth.email || '';
     els.avatarLetter.textContent = authed && identity ? identity.trim().charAt(0).toUpperCase() : 'G';
@@ -1215,18 +1416,6 @@
       else els.statusDot.classList.add('is-active');
     }
 
-    if (authed) {
-      const tier = resolveEffectiveTier(state.usageData);
-      if (tier.paid) {
-        els.topTierPill.textContent = tier.short;
-        els.topTierPill.className = 'agy-tier-pill ' + tier.cls;
-      } else {
-        els.topTierPill.classList.add('is-hidden');
-      }
-    } else {
-      els.topTierPill.classList.add('is-hidden');
-    }
-
     if (!authed && auth.last_error) {
       els.lockError.textContent = cleanCliErrorText(auth.last_error);
       els.lockError.classList.remove('is-hidden');
@@ -1245,6 +1434,7 @@
 
     updateSidebarMiniQuota();
     updateSendButton();
+    if (authed && !state.snowHidden) startSnowLoop();
     if (state.turns.length === 0) renderStream(false);
   }
 
@@ -1547,7 +1737,7 @@
     const authed = Boolean(auth.authenticated);
     const tier = authed ? resolveEffectiveTier(state.usageData) : null;
     const badgeHtml = tier
-      ? '<span class="agy-tier-pill ' + tier.cls + '">' + escapeHtml(tier.short) + '</span>'
+      ? '<span class="agy-tier-text ' + tier.cls + '">' + escapeHtml(tier.short) + '</span>'
       : '';
     const name = authed ? (auth.display_name || auth.email || 'Google Account') : 'Not signed in';
     const sub = authed ? (auth.email || tier.full) : 'Masuk untuk menggunakan Singularity';
@@ -1631,10 +1821,69 @@
     }
   }
 
+  function renderUsageRingSvg(pct) {
+    const clamped = Math.max(0, Math.min(100, Number(pct) || 0));
+    const r = 6.2;
+    const c = 2 * Math.PI * r;
+    const offset = c * (1 - clamped / 100);
+    return (
+      '<svg class="agy-ring-svg" viewBox="0 0 16 16" aria-hidden="true">' +
+        '<circle class="agy-ring-track" cx="8" cy="8" r="' + r + '"/>' +
+        '<circle class="agy-ring-fill" cx="8" cy="8" r="' + r + '" stroke-dasharray="' + c.toFixed(2) + '" stroke-dashoffset="' + offset.toFixed(2) + '"/>' +
+      '</svg>'
+    );
+  }
+
+  function formatCompactResetLine(rawReset) {
+    const full = formatResetTime(rawReset, false);
+    if (!full) return '';
+    return full.split(' · ')[0];
+  }
+
+  function renderUsageGroupsRingHtml(report) {
+    const groups = Array.isArray(report && report.groups) ? report.groups : [];
+    if (groups.length === 0) {
+      if (report && report.raw_text) {
+        return '<div class="agy-usage-pop-group"><pre style="margin:0;font-family:var(--agy-mono);font-size:11.5px;white-space:pre-wrap;color:var(--agy-fg)">' + escapeHtml(report.raw_text) + '</pre></div>';
+      }
+      return '<div class="agy-note" style="padding:10px">Kuota aktif. Tekan Refresh untuk memuat rincian terbaru.</div>';
+    }
+    return groups.map((grp) => {
+      const rows = (grp.limits || []).map((lim) => {
+        const hasPct = typeof lim.remaining_percent === 'number' && Number.isFinite(lim.remaining_percent);
+        const isDisabled = !hasPct && /disabled/i.test(String(lim.remaining_text || lim.status || ''));
+        const pct = hasPct ? Math.max(0, Math.min(100, lim.remaining_percent)) : (isDisabled ? 0 : 100);
+        const pctStr = isDisabled ? 'Disabled' : (Math.round(pct) + '% left');
+        const label = String(lim.label || 'Limit')
+          .replace(/\s*Limit Remaining/i, ' limit')
+          .replace(/^5-?Hour/i, '5h');
+        const resetLine = formatCompactResetLine(lim.reset_text);
+        return (
+          '<div class="agy-usage-pop-row">' +
+            '<div class="agy-usage-pop-l">' +
+              '<span class="agy-usage-pop-label">' + escapeHtml(label) + '</span>' +
+              (resetLine ? '<span class="agy-usage-pop-reset">' + escapeHtml(resetLine) + '</span>' : '') +
+            '</div>' +
+            '<div class="agy-usage-pop-r">' +
+              '<span>' + escapeHtml(pctStr) + '</span>' +
+              renderUsageRingSvg(pct) +
+            '</div>' +
+          '</div>'
+        );
+      }).join('');
+      return (
+        '<div class="agy-usage-pop-group">' +
+          '<div class="agy-usage-pop-gtitle">' + escapeHtml(grp.title || 'Models') + '</div>' +
+          rows +
+        '</div>'
+      );
+    }).join('');
+  }
+
   function renderUsageModal(report, errorMsg, verifyUrl) {
     let bodyHtml = '';
     if (state.usageLoading && !report) {
-      bodyHtml = '<div class="agy-note"><span class="agy-spinner" style="margin-right:8px"></span>Fetching live Antigravity quotas…</div>';
+      bodyHtml = '<div class="agy-note">Fetching live quotas…</div>';
     } else if (errorMsg) {
       bodyHtml = renderErrorOrVerifyHtml(errorMsg, verifyUrl);
     } else if (report) {
@@ -1642,65 +1891,6 @@
       const displayName = auth.display_name || '';
       const email = report.account || auth.email || 'Google Account';
       const tier = resolveEffectiveTier(report);
-      const creditsHtml = report.credits
-        ? '<span class="agy-usage-credits">Credits remaining: <strong>' + escapeHtml(report.credits) + '</strong></span>'
-        : '';
-
-      const groups = Array.isArray(report.groups) ? report.groups : [];
-      const groupsHtml = groups.length > 0
-        ? groups.map((grp) => {
-            const chips = grp.models_subtitle
-              ? grp.models_subtitle.split(',').map((s) => s.trim()).filter(Boolean)
-              : [];
-            const chipsHtml = chips.length > 0
-              ? '<div class="agy-usage-model-chips">' +
-                  chips.map((c) => '<span class="agy-usage-model-chip">' + escapeHtml(c) + '</span>').join('') +
-                '</div>'
-              : '';
-            const windowsHtml = (grp.limits || []).map((lim) => {
-              const hasPct = typeof lim.remaining_percent === 'number' && Number.isFinite(lim.remaining_percent);
-              const isDisabled = !hasPct && /disabled/i.test(String(lim.remaining_text || lim.status || ''));
-              const pct = hasPct ? Math.max(0, Math.min(100, lim.remaining_percent)) : (isDisabled ? 0 : 100);
-              const lvl = isDisabled ? '' : (hasPct ? (pct <= 10 ? ' is-low' : (pct < 30 ? ' is-warn' : '')) : '');
-              const pctStr = isDisabled ? 'Disabled' : (hasPct ? (Math.round(pct) + '%') : (lim.remaining_text || '100%'));
-              const statusTxt = isDisabled
-                ? 'Not active'
-                : (hasPct
-                    ? (pct <= 0 ? 'Limit reached' : (pct <= 10 ? 'Critical low' : (pct < 30 ? 'Running low' : 'Quota available')))
-                    : (lim.status || 'Quota available'));
-              const resetPretty = formatResetTime(lim.reset_text, false);
-              return (
-                '<div class="agy-usage-window">' +
-                  '<div class="agy-usage-win-top">' +
-                    '<span class="agy-usage-win-label">' + escapeHtml(lim.label || 'Remaining Quota') + '</span>' +
-                    '<span class="agy-usage-win-pct">' + escapeHtml(pctStr) + '</span>' +
-                  '</div>' +
-                  '<div class="agy-usage-bar-track"><div class="agy-usage-bar-fill' + lvl + '" style="width:' + pct + '%"></div></div>' +
-                  '<div class="agy-usage-win-meta' + lvl + '">' +
-                    '<span><span class="agy-usage-status-dot"></span>' + escapeHtml(statusTxt) + '</span>' +
-                    (resetPretty ? '<span class="agy-usage-reset">' + escapeHtml(resetPretty) + '</span>' : '') +
-                  '</div>' +
-                '</div>'
-              );
-            }).join('');
-            return (
-              '<div class="agy-usage-group">' +
-                '<div class="agy-usage-group-head">' +
-                  '<span class="agy-usage-group-title">' + escapeHtml(grp.title || 'MODEL QUOTA') + '</span>' +
-                  chipsHtml +
-                '</div>' +
-                windowsHtml +
-              '</div>'
-            );
-          }).join('')
-        : (report.raw_text
-            ? '<div class="agy-usage-group"><pre style="margin:0;font-family:var(--agy-mono);font-size:12px;white-space:pre-wrap;color:var(--agy-fg)">' + escapeHtml(report.raw_text) + '</pre></div>'
-            : '<div class="agy-note">Kuota aktif. Tekan Refresh untuk menyegarkan rincian model terbaru.</div>');
-
-      const rawHtml = groups.length > 0 && report.raw_text
-        ? '<details class="agy-usage-raw"><summary>Raw CLI output (agy usage)</summary><pre>' + escapeHtml(report.raw_text) + '</pre></details>'
-        : '';
-
       bodyHtml =
         '<div class="agy-usage-stack">' +
           '<div class="agy-usage-account">' +
@@ -1709,25 +1899,23 @@
               '<div class="agy-usage-acc-info">' +
                 '<span class="agy-usage-acc-eyebrow">' + escapeHtml(displayName || 'Google Account') + '</span>' +
                 '<span class="agy-usage-acc-email">' + escapeHtml(email) + '</span>' +
-                creditsHtml +
               '</div>' +
             '</div>' +
-            '<span class="agy-usage-plan-pill ' + tier.cls + '">' + escapeHtml(tier.full) + '</span>' +
+            '<span class="agy-tier-text ' + tier.cls + '">' + escapeHtml(tier.full) + '</span>' +
           '</div>' +
-          groupsHtml +
-          rawHtml +
+          '<div class="agy-usage-group" style="padding:4px 6px">' + renderUsageGroupsRingHtml(report) + '</div>' +
         '</div>';
     }
 
     const updatedSub = state.usageLoading
-      ? 'Syncing live data from agy…'
-      : (state.usageUpdatedAt ? 'Updated ' + state.usageUpdatedAt.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : 'Live Antigravity subscription limits');
+      ? 'Syncing live data…'
+      : (state.usageUpdatedAt ? 'Updated ' + state.usageUpdatedAt.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : 'Live subscription limits');
 
     els.modalRoot.innerHTML =
-      '<div class="agy-modal" role="dialog" aria-label="Models and Quota">' +
+      '<div class="agy-modal" role="dialog" aria-label="Usage">' +
         '<div class="agy-modal-head">' +
           '<div class="agy-modal-title-wrap">' +
-            '<span class="agy-modal-title">Models &amp; Quota</span>' +
+            '<span class="agy-modal-title">Usage</span>' +
             '<span class="agy-modal-sub">' + escapeHtml(updatedSub) + '</span>' +
           '</div>' +
           '<div class="agy-modal-actions">' +
@@ -1788,6 +1976,7 @@
   function updateModelLabel() {
     const label = modelDisplayLabel(state.selectedModel);
     const eff = effectiveEffortForModel(state.selectedModel, state.selectedEffort);
+    if (els.modelIco) els.modelIco.innerHTML = renderProviderIconSvg(state.selectedModel);
     els.modelLabel.textContent = label;
     if (eff) {
       els.effortLabel.textContent = effortDisplayLabel(eff);
@@ -1799,104 +1988,209 @@
   }
 
   function updateModeLabel() {
-    els.modeLabel.textContent = state.selectedMode === 'fast' ? 'Fast' : 'Planning';
+    els.modeLabel.textContent = state.selectedMode === 'fast' ? 'Turbo' : 'Planning';
   }
 
   /* =========================================================================
-   * Composer Popovers (@ Mention, / Slash, + Attach, Mode, Models)
+   * 1:1 Antigravity PC Composer Popovers (Model + Thinking Effort + View Usage)
    * ========================================================================= */
   function closePopover() {
     state.activePopover = null;
+    state.activeSubPopover = null;
+    state.effortTargetModel = null;
     state.mention.active = false;
     state.slash.active = false;
-    els.popover.classList.add('is-hidden');
+    els.popoverHost.classList.add('is-hidden');
     els.popover.innerHTML = '';
+    els.subpopover.classList.add('is-hidden');
+    els.subpopover.innerHTML = '';
+  }
+
+  function showPrimaryPopover(html) {
+    els.popover.innerHTML = html;
+    els.popoverHost.classList.remove('is-hidden');
+  }
+
+  function hideSubPopover() {
+    state.activeSubPopover = null;
+    state.effortTargetModel = null;
+    els.subpopover.classList.add('is-hidden');
+    els.subpopover.innerHTML = '';
   }
 
   function renderAttachPopover() {
     closeAccountMenu();
+    hideSubPopover();
     state.activePopover = 'attach';
-    els.popover.innerHTML =
+    showPrimaryPopover(
       '<div class="agy-pop-head"><span>Add Context</span></div>' +
       '<button type="button" class="agy-pop-item" data-attach-act="workspace"><span class="agy-pop-main"><span class="agy-pop-title">Workspace Files &amp; Folders</span><span class="agy-pop-sub">Pilih file/folder dari proyek aktif</span></span><span class="agy-chip-badge">DIR</span></button>' +
       '<button type="button" class="agy-pop-item" data-attach-act="system"><span class="agy-pop-main"><span class="agy-pop-title">Upload Any File (*/*)</span><span class="agy-pop-sub">Gambar, PDF, kode, JSON, log, ZIP</span></span><span class="agy-chip-badge">FILE</span></button>' +
       '<button type="button" class="agy-pop-item" data-attach-act="storage"><span class="agy-pop-main"><span class="agy-pop-title">Internal Storage</span><span class="agy-pop-sub">/storage/emulated/0</span></span><span class="agy-chip-badge">SD</span></button>' +
-      '<button type="button" class="agy-pop-item" data-attach-act="terminal"><span class="agy-pop-main"><span class="agy-pop-title">Last Terminal Output</span><span class="agy-pop-sub">Lampirkan log terminal terakhir</span></span><span class="agy-chip-badge">TERM</span></button>';
-    els.popover.classList.remove('is-hidden');
+      '<button type="button" class="agy-pop-item" data-attach-act="terminal"><span class="agy-pop-main"><span class="agy-pop-title">Last Terminal Output</span><span class="agy-pop-sub">Lampirkan log terminal Ubuntu terakhir</span></span><span class="agy-chip-badge">TERM</span></button>'
+    );
   }
 
   function renderModePopover() {
     closeAccountMenu();
+    hideSubPopover();
     state.activePopover = 'mode';
-    els.popover.innerHTML =
-      '<div class="agy-pop-head"><span>Agent Mode</span></div>' +
+    showPrimaryPopover(
+      '<div class="agy-pop-head"><span>Execution Mode</span></div>' +
       '<button type="button" class="agy-pop-item' + (state.selectedMode === 'planning' ? ' is-selected' : '') + '" data-mode-id="planning"><span class="agy-pop-main"><span class="agy-pop-title">Planning</span><span class="agy-pop-sub">Plans architecture and verifies multi-step edits</span></span>' + (state.selectedMode === 'planning' ? '<span>&#x2713;</span>' : '') + '</button>' +
-      '<button type="button" class="agy-pop-item' + (state.selectedMode === 'fast' ? ' is-selected' : '') + '" data-mode-id="fast"><span class="agy-pop-main"><span class="agy-pop-title">Fast</span><span class="agy-pop-sub">Execute direct edits immediately</span></span>' + (state.selectedMode === 'fast' ? '<span>&#x2713;</span>' : '') + '</button>';
-    els.popover.classList.remove('is-hidden');
+      '<button type="button" class="agy-pop-item' + (state.selectedMode === 'fast' ? ' is-selected' : '') + '" data-mode-id="fast"><span class="agy-pop-main"><span class="agy-pop-title">Turbo</span><span class="agy-pop-sub">Execute direct edits immediately</span></span>' + (state.selectedMode === 'fast' ? '<span>&#x2713;</span>' : '') + '</button>'
+    );
   }
 
-  function renderModelPopover() {
-    closeAccountMenu();
-    state.activePopover = 'models';
-    const supported = getSupportedEfforts(state.selectedModel);
-    const activeEff = effectiveEffortForModel(state.selectedModel, state.selectedEffort);
+  function renderEffortSubPopover(modelId) {
+    const targetId = modelId || state.selectedModel;
+    const supported = getSupportedEfforts(targetId);
     const visibleEff = EFFORT_OPTIONS.filter((o) => supported.includes(o.id));
+    if (visibleEff.length === 0) {
+      hideSubPopover();
+      return;
+    }
+    state.activeSubPopover = 'effort';
+    state.effortTargetModel = targetId;
+    const activeEff = effectiveEffortForModel(targetId, state.selectedEffort);
+    els.subpopover.innerHTML =
+      '<div class="agy-pop-head"><span>Thinking effort</span></div>' +
+      visibleEff.map((o) => {
+        const isSel = targetId === state.selectedModel && activeEff === o.id;
+        return (
+          '<button type="button" class="agy-pop-item' + (isSel ? ' is-selected' : '') + '" data-effort-id="' + o.id + '" data-effort-model="' + escapeHtml(targetId) + '">' +
+            '<span class="agy-pop-title">' + escapeHtml(o.label) + '</span>' +
+            (isSel ? '<span style="color:#ffffff">&#x2713;</span>' : '') +
+          '</button>'
+        );
+      }).join('');
+    els.subpopover.classList.remove('is-hidden');
+  }
 
-    const effortBar = visibleEff.length > 0
-      ? '<div class="agy-pop-head"><span>Thinking Level</span><button type="button" class="agy-code-btn" data-refresh-models="1">Sync</button></div>' +
-        '<div class="agy-effort-bar" style="grid-template-columns:repeat(' + visibleEff.length + ',1fr)">' +
-          visibleEff.map((o) => '<button type="button" class="agy-effort-opt' + (activeEff === o.id ? ' is-selected' : '') + '" data-effort-id="' + o.id + '">' + escapeHtml(o.label) + '</button>').join('') +
-        '</div>'
-      : '<div class="agy-pop-head"><span>Models</span><button type="button" class="agy-code-btn" data-refresh-models="1">Sync</button></div>';
+  async function renderUsageSubPopover(forceRefresh) {
+    state.activeSubPopover = 'usage';
+    const paint = (loading, errMsg) => {
+      let body = '';
+      if (loading && !state.usageData) {
+        body = '<div class="agy-note" style="padding:10px">Fetching live quotas…</div>';
+      } else if (errMsg) {
+        body = '<div style="padding:8px">' + renderErrorOrVerifyHtml(errMsg, null) + '</div>';
+      } else {
+        body = renderUsageGroupsRingHtml(state.usageData);
+      }
+      els.subpopover.innerHTML =
+        '<div class="agy-pop-head">' +
+          '<span>Usage</span>' +
+          '<button type="button" class="agy-code-btn" data-refresh-usage-sub="1"' + (loading ? ' disabled' : '') + '>&#x21bb;</button>' +
+        '</div>' +
+        body;
+      els.subpopover.classList.remove('is-hidden');
+    };
 
+    const freshEnough = !forceRefresh && state.usageData && state.usageUpdatedAt && (Date.now() - state.usageUpdatedAt.getTime() < 60000);
+    paint(!freshEnough, null);
+    if (freshEnough) return;
+
+    try {
+      const res = await fetchUsageOnce(Boolean(forceRefresh));
+      if (state.activeSubPopover !== 'usage') return;
+      if (!res.ok) {
+        paint(false, (res.data && res.data.message) || ('Gagal mengambil kuota (HTTP ' + res.status + ')'));
+        return;
+      }
+      state.usageData = res.data;
+      state.usageUpdatedAt = new Date();
+      persistLocalUsageCache(res.data);
+      paint(false, null);
+      if (state.activePopover === 'models') renderModelPopover(true);
+    } catch (err) {
+      if (state.activeSubPopover === 'usage') paint(false, err.message);
+    }
+  }
+
+  function renderModelPopover(preserveSub) {
+    closeAccountMenu();
+    if (!preserveSub) hideSubPopover();
+    state.activePopover = 'models';
+
+    const tier = resolveEffectiveTier(state.usageData);
     const itemsHtml = state.models.map((m) => {
       const sel = m.id === state.selectedModel;
+      const supported = getSupportedEfforts(m.id);
+      const eff = effectiveEffortForModel(m.id, sel ? state.selectedEffort : (supported.includes('medium') ? 'medium' : supported[0]));
+      const effText = eff ? effortDisplayLabel(eff) : '';
+      const isNew = /neon|orchestrat/i.test(m.id);
       return (
         '<button type="button" class="agy-pop-item' + (sel ? ' is-selected' : '') + '" data-model-id="' + escapeHtml(m.id) + '">' +
-          '<span class="agy-pop-main"><span class="agy-pop-title">' + escapeHtml(cleanModelLabel(m.label || m.id)) + '</span><span class="agy-pop-sub">' + escapeHtml(m.description || m.id) + '</span></span>' +
-          (sel ? '<span style="color:#ffffff">&#x2713;</span>' : '') +
+          '<span class="agy-pop-left">' +
+            renderProviderIconSvg(m.id) +
+            '<span class="agy-pop-title">' + escapeHtml(cleanModelLabel(m.label || m.id)) + '</span>' +
+            (effText ? '<span class="agy-pop-eff">' + escapeHtml(effText) + '</span>' : '') +
+            (isNew ? '<span class="agy-pop-new">New</span>' : '') +
+          '</span>' +
+          '<span class="agy-pop-right">' +
+            (supported.length > 0
+              ? '<span data-open-effort="' + escapeHtml(m.id) + '" title="Thinking effort" style="padding:2px 4px">' + (sel ? '&#x2713;' : '&#x203a;') + '</span>'
+              : (sel ? '<span style="color:#ffffff">&#x2713;</span>' : '')) +
+          '</span>' +
         '</button>'
       );
     }).join('');
 
-    els.popover.innerHTML = effortBar + itemsHtml;
-    els.popover.classList.remove('is-hidden');
+    const planSub = state.auth && state.auth.email ? state.auth.email : 'Synced via Google Account';
+    showPrimaryPopover(
+      '<div class="agy-pop-head"><span>Model</span><button type="button" class="agy-code-btn" data-refresh-models="1">Sync</button></div>' +
+      itemsHtml +
+      '<div class="agy-pop-divider"></div>' +
+      '<button type="button" class="agy-pop-item" data-open-usage-sub="1">' +
+        '<span class="agy-pop-left">' + GAUGE_SVG + '<span class="agy-pop-title">View Usage</span></span>' +
+        '<span class="agy-pop-right">&#x203a;</span>' +
+      '</button>' +
+      '<div class="agy-pop-divider"></div>' +
+      '<div class="agy-pop-plan-foot">' +
+        '<div class="agy-pop-plan-meta">' +
+          '<span class="agy-tier-text ' + tier.cls + '">' + escapeHtml(tier.full) + '</span>' +
+          '<span class="agy-pop-plan-sub">' + escapeHtml(planSub) + '</span>' +
+        '</div>' +
+      '</div>'
+    );
   }
 
   function renderMentionPopover() {
     closeAccountMenu();
+    hideSubPopover();
     state.activePopover = 'mention';
     if (state.mention.items.length === 0) {
-      els.popover.innerHTML = '<div class="agy-pop-head"><span>No files match @' + escapeHtml(state.mention.query) + '</span></div>';
-      els.popover.classList.remove('is-hidden');
+      showPrimaryPopover('<div class="agy-pop-head"><span>No files match @' + escapeHtml(state.mention.query) + '</span></div>');
       return;
     }
-    els.popover.innerHTML =
+    showPrimaryPopover(
       '<div class="agy-pop-head"><span>Mention File or Folder</span></div>' +
       state.mention.items.map((item, idx) =>
         '<button type="button" class="agy-pop-item' + (idx === state.mention.index ? ' is-selected' : '') + '" data-mention-idx="' + idx + '">' +
           '<span class="agy-pop-main"><span class="agy-pop-title">' + escapeHtml(item.name) + '</span><span class="agy-pop-sub">' + escapeHtml(item.relative_path) + '</span></span>' +
           '<span class="agy-chip-badge">' + escapeHtml(item.badge || (item.is_dir ? 'DIR' : 'FILE')) + '</span>' +
         '</button>'
-      ).join('');
-    els.popover.classList.remove('is-hidden');
+      ).join('')
+    );
   }
 
   function renderSlashPopover() {
     closeAccountMenu();
+    hideSubPopover();
     state.activePopover = 'slash';
     if (state.slash.items.length === 0) {
       closePopover();
       return;
     }
-    els.popover.innerHTML =
-      '<div class="agy-pop-head"><span>Workflows &amp; Commands</span></div>' +
+    showPrimaryPopover(
+      '<div class="agy-pop-head"><span>Workflows &amp; Actions</span></div>' +
       state.slash.items.map((item, idx) =>
         '<button type="button" class="agy-pop-item' + (idx === state.slash.index ? ' is-selected' : '') + '" data-slash-idx="' + idx + '">' +
           '<span class="agy-pop-main"><span class="agy-pop-title">' + escapeHtml(item.cmd) + ' — ' + escapeHtml(item.title) + '</span><span class="agy-pop-sub">' + escapeHtml(item.desc) + '</span></span>' +
         '</button>'
-      ).join('');
-    els.popover.classList.remove('is-hidden');
+      ).join('')
+    );
   }
 
   function detectComposerTriggers() {
@@ -2156,13 +2450,17 @@
       effort: eff || null,
       attachmentLabels: chipLabels,
       status: 'running',
+      createdAt: Date.now(),
+      startedAt: Date.now(),
       output: '',
       stderr: '',
       thinking: '',
+      steps: [],
       tools: [],
       files: [],
       errors: [],
       usage: null,
+      feedback: null,
       exitCode: null,
       durationMs: null
     };
@@ -2170,6 +2468,7 @@
     const prevTerminal = state.terminalOutput;
     state.turns.push(turn);
     updateThreadTitle();
+    renderSidebarThreads();
     els.prompt.value = '';
     autoSizeTextarea();
     state.attachments = [];
@@ -2353,9 +2652,21 @@
       case 'thinking':
         turn.thinking += ev.text || '';
         break;
-      case 'tool_call':
-        turn.tools.push({ id: ev.id || null, name: ev.name || 'tool', input: ev.input, output: null, done: false, isError: false });
+      case 'tool_call': {
+        const tName = ev.name || 'tool';
+        const inp = ev.input;
+        // Capture structured task checklist updates (1:1 Antigravity PC task card)
+        const rawSteps = inp && (Array.isArray(inp.steps) ? inp.steps : (Array.isArray(inp.todos) ? inp.todos : null));
+        if (rawSteps && rawSteps.length > 0 && /step|todo|task/i.test(tName)) {
+          turn.steps = rawSteps.map((s) => ({
+            title: String((s && (s.title || s.content || s.text || s.task)) || '').trim(),
+            status: String((s && s.status) || 'pending').toLowerCase()
+          })).filter((s) => s.title);
+          break;
+        }
+        turn.tools.push({ id: ev.id || null, name: tName, input: inp, output: null, done: false, isError: false, startedAt: Date.now() });
         break;
+      }
       case 'tool_result': {
         let entry = ev.id ? turn.tools.find((t) => t.id === ev.id) : null;
         if (!entry) {
@@ -2365,9 +2676,10 @@
         }
         if (entry) {
           entry.done = true;
+          entry.durationMs = entry.startedAt ? (Date.now() - entry.startedAt) : null;
           entry.isError = Boolean(ev.is_error);
           entry.output = ev.output;
-        } else {
+        } else if (!/step|todo|task/i.test(String(ev.name || ''))) {
           turn.tools.push({ id: ev.id || null, name: ev.name || 'tool', input: null, output: ev.output, done: true, isError: Boolean(ev.is_error) });
         }
         notePortsFromText(typeof ev.output === 'string' ? ev.output : JSON.stringify(ev.output || ''));
@@ -2498,23 +2810,76 @@
     try { return JSON.stringify(val, null, 2); } catch (_) { return String(val); }
   }
 
+  function humanizeToolAction(tl) {
+    const rawName = String((tl && tl.name) || 'tool');
+    const lower = rawName.toLowerCase();
+    const inp = (tl && tl.input && typeof tl.input === 'object') ? tl.input : {};
+    const done = Boolean(tl && tl.done);
+    if (lower.includes('run_command') || lower === 'bash' || lower === 'shell' || lower.includes('exec')) {
+      const summary = inp.toolSummary || inp.description || (inp.CommandLine || inp.command || '').toString().split('\n')[0].slice(0, 44);
+      return (done ? 'Ran ' : 'Running ') + (summary || 'command');
+    }
+    if (lower.includes('edit') || lower.includes('patch') || lower.includes('replace')) {
+      const target = inp.Path || inp.path || inp.file_path || '';
+      return (done ? 'Edited ' : 'Editing ') + (target ? basename(target) : 'file');
+    }
+    if (lower.includes('write') || lower.includes('create')) {
+      const target = inp.Path || inp.path || inp.file_path || '';
+      return (done ? 'Created ' : 'Creating ') + (target ? basename(target) : 'file');
+    }
+    if (lower.includes('read') || lower.includes('view')) {
+      const target = inp.Path || inp.path || inp.file_path || '';
+      return (done ? 'Read ' : 'Reading ') + (target ? basename(target) : 'file');
+    }
+    if (lower.includes('grep') || lower.includes('search') || lower.includes('find')) {
+      const q = inp.query || inp.Query || inp.Pattern || '';
+      return (done ? 'Searched ' : 'Searching ') + (q ? String(q).slice(0, 36) : 'workspace');
+    }
+    return (done ? '' : 'Running ') + rawName.replace(/_/g, ' ');
+  }
+
+  function formatTurnTimestamp(ts) {
+    if (!ts) return 'just now';
+    const secs = Math.max(0, Math.floor((Date.now() - Number(ts)) / 1000));
+    if (secs < 45) return 'just now';
+    const mins = Math.floor(secs / 60);
+    if (mins < 60) return mins + 'm ago';
+    const hrs = Math.floor(mins / 60);
+    if (hrs < 24) return hrs + 'h ago';
+    return Math.floor(hrs / 24) + 'd ago';
+  }
+
+  function renderTaskChecklistHtml(steps) {
+    if (!Array.isArray(steps) || steps.length === 0) return '';
+    return (
+      '<div class="agy-task-card">' +
+        steps.map((st) => {
+          const s = String(st.status || 'pending').toLowerCase();
+          const isDone = s === 'done' || s === 'completed';
+          const isActive = s === 'in_progress' || s === 'running' || s === 'active';
+          const cls = isDone ? 'is-done' : (isActive ? 'is-active' : 'is-pending');
+          const ico = isDone ? CHECK_CIRCLE_SVG : (isActive ? DOT_MATRIX_HTML : CIRCLE_SVG);
+          return (
+            '<div class="agy-task-row ' + cls + '">' +
+              '<span class="agy-task-ico">' + ico + '</span>' +
+              '<span class="agy-task-text">' + escapeHtml(st.title) + '</span>' +
+            '</div>'
+          );
+        }).join('') +
+      '</div>'
+    );
+  }
+
   function renderStream(scrollToBottom) {
     if (state.turns.length === 0) {
       const first = greetingFirstName();
-      const wsName = basename(getWorkspace());
+      const greeting = first
+        ? ('Welcome back, ' + first + '. Where should we pick up?')
+        : 'Welcome back. Where should we pick up?';
       els.stream.innerHTML =
         '<div class="agy-welcome">' +
-          '<div class="agy-welcome-logo">' + renderSingularityLogoSvg('welcome') + '</div>' +
-          '<h2>' + escapeHtml(first ? ('Hi ' + first + '.') : 'Hi there.') + '</h2>' +
-          '<p class="agy-welcome-sub">Ready in <code>' + escapeHtml(wsName) + '</code> — Git, Node, Python 3, Go &amp; Localhost Preview active.</p>' +
-          '<div class="agy-starters">' +
-            STARTER_PROMPTS.map((s, idx) =>
-              '<button type="button" class="agy-starter-card" data-starter="' + idx + '">' +
-                '<span class="agy-starter-title">' + escapeHtml(s.title) + '</span>' +
-                '<span class="agy-starter-desc">' + escapeHtml(s.desc) + '</span>' +
-              '</button>'
-            ).join('') +
-          '</div>' +
+          '<div class="agy-welcome-logo">' + renderMonochromeWelcomeLogoSvg('welcome') + '</div>' +
+          '<h2>' + escapeHtml(greeting) + '</h2>' +
         '</div>';
       return;
     }
@@ -2524,41 +2889,48 @@
         ? '<div class="agy-turn-chips">' + turn.attachmentLabels.map((l) => '<span class="agy-mini-chip">' + escapeHtml(l) + '</span>').join('') + '</div>'
         : '';
 
-      const toolsHtml = (turn.tools || []).map((tl) => {
-        const badge = tl.done
-          ? (tl.isError ? '<span class="agy-err">&#x2715;</span>' : '<span class="agy-ok">&#x2713;</span>')
-          : '<span class="agy-spinner"></span>';
+      const tools = Array.isArray(turn.tools) ? turn.tools : [];
+      const steps = Array.isArray(turn.steps) ? turn.steps : [];
+      const isRunning = turn.status === 'running';
+
+      // 1:1 Stage 1: Pure left-aligned `Thinking` metallic shimmer wave (Screenshot 4)
+      const showPureThinking = isRunning && tools.length === 0 && steps.length === 0 && !turn.output;
+      const thinkingWaveHtml = showPureThinking
+        ? '<div class="agy-thinking-shimmer">Thinking</div>'
+        : '';
+
+      // Collapsible thought summary when thought text exists
+      const thoughtHtml = turn.thinking && !showPureThinking
+        ? '<details class="agy-step-details"><summary><span>Thought process</span><span class="agy-step-chev">&#x203a;</span></summary><pre class="agy-step-body">' + escapeHtml(turn.thinking) + '</pre></details>'
+        : '';
+
+      // 1:1 Stage 2: Live 2x2 4-dot Task Checklist Card (Screenshots 5 & 6)
+      const taskCardHtml = renderTaskChecklistHtml(steps);
+
+      // 1:1 Stage 3: Inline Borderless Activity Rows with live elapsed timer (Screenshots 5 & 6)
+      const toolsHtml = tools.map((tl) => {
+        const label = humanizeToolAction(tl);
         const body = [];
         if (tl.input != null) body.push('Input:\n' + formatJsonPreview(tl.input));
         if (tl.output != null) body.push('Output:\n' + formatJsonPreview(tl.output));
-        return '<details class="agy-tool-row"><summary><span>' + escapeHtml(tl.name) + '</span>' + badge + '</summary><pre>' + escapeHtml(body.join('\n\n') || '(no payload)') + '</pre></details>';
-      }).join('');
-
-      const thoughtHtml = turn.thinking
-        ? '<details class="agy-thought"><summary>Thought process</summary><pre>' + escapeHtml(turn.thinking) + '</pre></details>'
-        : '';
-
-      const hasTraj = Boolean(turn.thinking || (turn.tools && turn.tools.length > 0) || turn.status === 'running');
-      const activeTool = (turn.tools || []).find((t) => !t.done);
-      let summaryHtml = '';
-      if (turn.status === 'running') {
-        summaryHtml = '<span class="agy-spinner"></span><span>' + escapeHtml(activeTool ? ('Running ' + activeTool.name + '…') : 'Thinking…') + '</span>';
-      } else {
-        const dur = turn.durationMs != null ? (turn.durationMs / 1000).toFixed(1) + 's' : 'done';
-        const steps = turn.tools.length > 0 ? (' · ' + turn.tools.length + (turn.tools.length === 1 ? ' step' : ' steps')) : '';
-        summaryHtml = '<span>Worked for ' + escapeHtml(dur + steps) + '</span>';
-      }
-
-      const workedHtml = hasTraj
-        ? '<details class="agy-worked"' + (turn.status === 'running' ? ' open' : '') + '><summary>' + summaryHtml + '</summary>' +
-            (thoughtHtml || toolsHtml ? '<div class="agy-worked-body">' + thoughtHtml + toolsHtml + '</div>' : '') +
+        const runningSecs = !tl.done && tl.startedAt ? Math.max(0, Math.floor((Date.now() - tl.startedAt) / 1000)) : null;
+        const labelSpan = !tl.done
+          ? '<span class="agy-thinking-shimmer">' + escapeHtml(label) + '</span>'
+          : '<span>' + escapeHtml(label) + '</span>';
+        const timerSpan = !tl.done && tl.startedAt
+          ? '<span class="agy-step-timer" data-started-ms="' + tl.startedAt + '">' + runningSecs + 's</span>'
+          : (tl.durationMs && tl.durationMs >= 1000 ? '<span class="agy-step-timer">' + Math.round(tl.durationMs / 1000) + 's</span>' : '');
+        return (
+          '<details class="agy-step-details">' +
+            '<summary>' + labelSpan + timerSpan + '<span class="agy-step-chev">&#x203a;</span></summary>' +
+            '<pre class="agy-step-body">' + escapeHtml(body.join('\n\n') || '(no output)') + '</pre>' +
           '</details>'
-        : '';
+        );
+      }).join('');
 
       const mdHtml = turn.output ? '<div class="agy-md">' + renderMarkdown(turn.output) + '</div>' : '';
 
-      // Inline clickable Localhost Preview cards for any localhost URLs mentioned by agent
-      const localhostHits = extractLocalhostMatches(turn.output + '\n' + (turn.tools || []).map((t) => formatJsonPreview(t.output)).join('\n'));
+      const localhostHits = extractLocalhostMatches(turn.output + '\n' + tools.map((t) => formatJsonPreview(t.output)).join('\n'));
       const localhostHtml = localhostHits.slice(0, 2).map((h) =>
         '<div class="agy-localhost-card">' +
           '<div class="agy-localhost-card-left"><span class="agy-live-dot"></span><span class="agy-localhost-url">http://localhost:' + h.port + escapeHtml(h.path) + '</span></div>' +
@@ -2568,7 +2940,7 @@
 
       const stderrTrim = cleanCliErrorText(turn.stderr || '');
       const stderrVerify = extractVerifyUrlFromText(stderrTrim);
-      const showStderr = Boolean(stderrTrim) && (turn.status === 'failed' || turn.status === 'cancelled' || Boolean(stderrVerify) || (!turn.output && turn.status !== 'running'));
+      const showStderr = Boolean(stderrTrim) && (turn.status === 'failed' || turn.status === 'cancelled' || Boolean(stderrVerify) || (!turn.output && !isRunning));
       const stderrHtml = showStderr
         ? (stderrVerify || /eligibility check failed|not eligible/i.test(stderrTrim)
             ? renderErrorOrVerifyHtml(stderrTrim, stderrVerify)
@@ -2588,18 +2960,31 @@
           '</div>'
         : '';
 
-      const tok = turn.usage && (turn.usage.total_tokens || turn.usage.output_tokens);
-      const tokStr = tok ? (Number(tok).toLocaleString() + ' tok · ') : '';
-      const footHtml = turn.status !== 'running'
-        ? '<div class="agy-turn-foot"><span>' + escapeHtml(tokStr + modelDisplayLabel(turn.model)) + '</span>' +
-            (turn.output ? '<button type="button" class="agy-icon-btn-sm" data-copy-turn="' + idx + '" title="Copy">' + COPY_SVG + '</button>' : '') +
+      const footHtml = !isRunning
+        ? '<div class="agy-turn-foot">' +
+            (turn.output ? '<button type="button" class="agy-turn-act" data-copy-turn="' + idx + '" title="Copy">' + COPY_SVG + '</button>' : '') +
+            '<button type="button" class="agy-turn-act" data-retry-turn="' + idx + '" title="Retry">' + RETRY_SVG + '</button>' +
+            '<button type="button" class="agy-turn-act' + (turn.feedback === 'up' ? ' is-active' : '') + '" data-fb-turn="' + idx + '" data-fb-val="up" title="Helpful">' + THUMB_UP_SVG + '</button>' +
+            '<button type="button" class="agy-turn-act' + (turn.feedback === 'down' ? ' is-active' : '') + '" data-fb-turn="' + idx + '" data-fb-val="down" title="Not helpful">' + THUMB_DOWN_SVG + '</button>' +
+            '<span class="agy-turn-time">' + escapeHtml(formatTurnTimestamp(turn.createdAt)) + '</span>' +
           '</div>'
         : '';
 
       return (
         '<div class="agy-turn">' +
           '<div class="agy-user-bubble">' + escapeHtml(turn.prompt) + chipsHtml + '</div>' +
-          '<div class="agy-assistant">' + workedHtml + mdHtml + localhostHtml + stderrHtml + errorsHtml + filesHtml + footHtml + '</div>' +
+          '<div class="agy-assistant">' +
+            thinkingWaveHtml +
+            thoughtHtml +
+            toolsHtml +
+            taskCardHtml +
+            mdHtml +
+            localhostHtml +
+            stderrHtml +
+            errorsHtml +
+            filesHtml +
+            footHtml +
+          '</div>' +
         '</div>'
       );
     }).join('');
@@ -2628,11 +3013,9 @@
     els.sbPortDot.classList.toggle('is-hidden', !has);
     els.tabPortDot.classList.toggle('is-hidden', !has);
     els.livePortPill.classList.toggle('is-hidden', !has);
-    els.ctxLocalhost.classList.toggle('is-hidden', !has);
     if (has) {
       const first = ports[0].port;
       els.livePortText.textContent = ':' + first;
-      els.ctxLocalhostLabel.textContent = 'localhost:' + first + ' Preview';
     }
     syncAuxBadge();
 
@@ -2982,79 +3365,48 @@
   }
 
   /* =========================================================================
-   * Interactive Git Bash Terminal (Auto-detects localhost dev servers!)
+   * 1:1 Termux Mobile + Ubuntu 24.04 LTS Terminal Controller Bridge
    * ========================================================================= */
-  async function ensureInteractiveTerminal(forceRestart) {
-    if (state.termConnecting) return;
-    if (!forceRestart && state.termWs && state.termWs.readyState === WebSocket.OPEN) return;
-
-    state.termConnecting = true;
-    if (forceRestart && state.termSessionId) {
-      try { if (state.termWs) state.termWs.close(); } catch (_) {}
-      try { await apiFetch('/api/pty/sessions/' + encodeURIComponent(state.termSessionId), { method: 'DELETE' }); } catch (_) {}
-      state.termSessionId = null;
-      state.termWs = null;
-    }
-
-    const sid = 'term-' + Date.now().toString(36);
-    state.termText = 'Singularity Git Bash — git, bash, node, npm, python3, go, yaegi, agy ready.\n';
-    els.termOutput.textContent = state.termText;
-
-    try {
-      const resp = await apiFetch('/api/pty/sessions', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ session_id: sid, cwd: getWorkspace() || undefined, cols: 84, rows: 28 })
-      });
-      const info = await resp.json().catch(() => ({}));
-      if (!resp.ok) {
-        appendTermText('[Error] ' + (info.message || ('HTTP ' + resp.status)) + '\n');
-        state.termConnecting = false;
-        return;
-      }
-      state.termSessionId = info.session_id || sid;
-      const ws = new WebSocket(buildWsUrl('/ws/pty/' + encodeURIComponent(state.termSessionId), { replay: 'true' }));
-      ws.binaryType = 'arraybuffer';
-      state.termWs = ws;
-      const decoder = new TextDecoder('utf-8', { fatal: false });
-      ws.onmessage = (evt) => {
-        if (evt.data instanceof ArrayBuffer) {
-          const text = stripAnsiLite(decoder.decode(evt.data, { stream: true }));
-          if (text) {
-            appendTermText(text);
-            const hits = notePortsFromText(text);
-            if (hits.length > 0) {
-              state.termDetectedPort = hits[0];
-              els.termPortMsg.textContent = 'Server terdeteksi di localhost:' + hits[0].port;
-              els.termPortBanner.classList.remove('is-hidden');
-            }
-          }
+  function ensureTermuxMounted() {
+    if (state.termux) return state.termux;
+    if (!els.termuxMount || typeof window.SingularityTermux !== 'function') return null;
+    state.termux = new window.SingularityTermux({
+      mountEl: els.termuxMount,
+      apiFetch,
+      buildWsUrl,
+      getWorkspace,
+      onToast: showToast,
+      onPortsDetected: (chunk) => {
+        const hits = notePortsFromText(stripAnsiLite(chunk));
+        if (hits.length > 0) {
+          state.termDetectedPort = hits[0];
+          state.termux.showDetectedPort(hits[0].port, 'Server terdeteksi di localhost:' + hits[0].port);
         }
-      };
-      ws.onclose = () => {
-        if (state.termWs === ws) state.termWs = null;
-      };
-    } catch (err) {
-      appendTermText('[Error] ' + err.message + '\n');
-    } finally {
-      state.termConnecting = false;
+      }
+    });
+    const openBtn = els.termuxMount.querySelector('#tmx-port-open');
+    if (openBtn) {
+      openBtn.addEventListener('click', () => {
+        if (state.termDetectedPort) openLocalhostPreview(state.termDetectedPort.port, state.termDetectedPort.path);
+      });
     }
+    return state.termux;
   }
 
-  function appendTermText(chunk) {
-    state.termText += chunk;
-    if (state.termText.length > 64000) state.termText = state.termText.slice(-48000);
-    els.termOutput.textContent = state.termText;
-    els.termOutput.scrollTop = els.termOutput.scrollHeight;
+  async function ensureInteractiveTerminal(forceRestart) {
+    const tmx = ensureTermuxMounted();
+    if (!tmx) return;
+    if (forceRestart) {
+      await tmx.createSession('ubuntu');
+    } else {
+      await tmx.ensureReadyAndOpen();
+    }
   }
 
   async function sendTerminalCommand(cmd) {
-    await ensureInteractiveTerminal(false);
-    window.setTimeout(() => {
-      if (state.termWs && state.termWs.readyState === WebSocket.OPEN) {
-        state.termWs.send(JSON.stringify({ type: 'input', data: cmd + '\n' }));
-      }
-    }, state.termWs && state.termWs.readyState === WebSocket.OPEN ? 0 : 280);
+    const tmx = ensureTermuxMounted();
+    if (!tmx) return;
+    await tmx.sendCommand(cmd);
   }
 
   /* =========================================================================
@@ -3472,14 +3824,11 @@
     } catch (_) {}
 
     const items = [
+      ['Ubuntu 24.04 LTS (PRoot)', rt.ubuntu],
+      ['PRoot Container Engine', rt.proot],
       ['Antigravity CLI (agy)', rt.agy],
       ['Git + HTTPS', rt.git && rt.git_https],
       ['GNU Bash', rt.bash],
-      ['Node.js 24 LTS', rt.node],
-      ['npm / npx', rt.npm],
-      ['Python 3.14', rt.python3 && rt.python_stdlib],
-      ['Go 1.27 Toolchain', rt.go && rt.go_stdlib],
-      ['Yaegi Go Runner', rt.yaegi],
       ['Ripgrep (rg)', rt.rg]
     ];
 
@@ -3492,7 +3841,7 @@
     els.modalRoot.querySelector('.agy-modal-body').innerHTML =
       '<div class="agy-usage-stack">' +
         '<div class="agy-usage-group">' +
-          '<span class="agy-usage-group-title">EMBEDDED ON-DEVICE RUNTIMES</span>' +
+          '<span class="agy-usage-group-title">UBUNTU 24.04 &amp; ON-DEVICE RUNTIMES</span>' +
           '<div class="agy-runtime-grid">' +
             items.map(([label, ok]) =>
               '<div class="agy-runtime-card"><span>' + escapeHtml(label) + '</span><span class="' + (ok ? 'agy-runtime-ok' : 'agy-runtime-miss') + '">' + (ok ? 'READY' : 'OFF') + '</span></div>'
@@ -3500,17 +3849,27 @@
           '</div>' +
         '</div>' +
         '<div class="agy-usage-group">' +
-          '<span class="agy-usage-group-title">SINGULARITY &amp; PERMISSIONS</span>' +
+          '<span class="agy-usage-group-title">APPEARANCE &amp; PREFERENCES</span>' +
           '<div style="display:flex;flex-wrap:wrap;gap:8px">' +
+            '<button type="button" class="agy-mini-btn" id="agy-set-snow">' + (state.snowHidden ? 'Show Composer Snow' : 'Hide Composer Snow') + '</button>' +
+            '<button type="button" class="agy-mini-btn" id="agy-set-ubuntu">Open Ubuntu 24.04 Terminal</button>' +
             '<button type="button" class="agy-mini-btn" id="agy-set-update">' + escapeHtml(updateLabel) + '</button>' +
             '<button type="button" class="agy-mini-btn" id="agy-set-storage">Grant All Files Access</button>' +
             '<button type="button" class="agy-mini-btn" id="agy-set-keybar">' + (state.keybarVisible ? 'Hide Hardware Keybar' : 'Show Hardware Keybar') + '</button>' +
-            '<button type="button" class="agy-mini-btn" id="agy-set-usage">Open Models &amp; Quota</button>' +
+            '<button type="button" class="agy-mini-btn" id="agy-set-usage">View Usage</button>' +
             '<button type="button" class="agy-mini-btn is-danger" id="agy-set-switch">Switch Google Account</button>' +
           '</div>' +
         '</div>' +
       '</div>';
 
+    document.getElementById('agy-set-snow').onclick = () => {
+      setSnowHidden(!state.snowHidden);
+      closeModal();
+    };
+    document.getElementById('agy-set-ubuntu').onclick = () => {
+      closeModal();
+      setAuxOpen(true, 'terminal');
+    };
     document.getElementById('agy-set-update').onclick = () => {
       if (state.updateInfo && state.updateInfo.update_available) {
         triggerAppUpdate();
@@ -3567,9 +3926,11 @@
       const hasUpd = Boolean(data.update_available);
       els.sbUpdateBtn.classList.toggle('is-hidden', !hasUpd);
       els.sbUpdateDot.classList.toggle('is-hidden', !hasUpd);
+      if (els.topUpdatePill) els.topUpdatePill.classList.toggle('is-hidden', !hasUpd);
       if (hasUpd) {
         els.sbUpdateText.textContent = 'Update Singularity';
         els.sbUpdateVer.textContent = 'v' + (data.latest_version || data.tag_name || 'new');
+        if (els.topUpdateText) els.topUpdateText.textContent = 'Update v' + (data.latest_version || data.tag_name || 'new');
         if (showFeedback) showToast('Update tersedia: v' + (data.latest_version || data.tag_name), false);
       } else if (showFeedback) {
         showToast('Singularity sudah versi terbaru (v' + data.current_version + ').', false);
@@ -3613,13 +3974,23 @@
       else setSidebarOpen(!state.sidebarOpen);
     });
     els.sbClose.addEventListener('click', () => setSidebarOpen(false));
+    if (els.sbSearchToggle && els.sbSearchBox) {
+      els.sbSearchToggle.addEventListener('click', () => {
+        const opening = els.sbSearchBox.classList.contains('is-hidden');
+        els.sbSearchBox.classList.toggle('is-hidden', !opening);
+        if (opening) els.sbSearch.focus();
+        else {
+          els.sbSearch.value = '';
+          state.threadFilter = '';
+          renderSidebarThreads();
+        }
+      });
+    }
     els.scrim.addEventListener('click', () => { setSidebarOpen(false); setAuxOpen(false); });
     els.sbNew.addEventListener('click', startNewConversation);
-    els.btnNewTop.addEventListener('click', startNewConversation);
     els.btnThreadMenu.addEventListener('click', () => setSidebarOpen(true));
     els.btnClone.addEventListener('click', openGitCloneModal);
     els.btnSwitchWs.addEventListener('click', () => openFolderBrowserModal(getWorkspace() || '/storage/emulated/0', 'workspace'));
-    els.wsCard.addEventListener('click', () => openFolderBrowserModal(getWorkspace() || '/storage/emulated/0', 'workspace'));
     els.btnStorage.addEventListener('click', () => {
       if (window.AndroidHost && typeof window.AndroidHost.requestStorageAccess === 'function') window.AndroidHost.requestStorageAccess();
     });
@@ -3634,25 +4005,39 @@
     });
 
     els.sbThreads.addEventListener('click', (e) => {
+      const proj = e.target.closest('[data-switch-proj]');
+      if (proj) {
+        const p = proj.getAttribute('data-switch-proj');
+        if (p && p !== getWorkspace()) setWorkspace(p);
+        else openFolderBrowserModal(getWorkspace() || '/storage/emulated/0', 'workspace');
+        return;
+      }
       const del = e.target.closest('[data-del-thread]');
       if (del) { e.stopPropagation(); deleteSavedThread(del.getAttribute('data-del-thread')); return; }
       const item = e.target.closest('[data-open-thread]');
-      if (item) openSavedThread(item.getAttribute('data-open-thread'));
+      if (item) {
+        const tid = item.getAttribute('data-open-thread');
+        if (tid && tid !== '__live__') openSavedThread(tid);
+      }
     });
 
-    els.sbUsage.addEventListener('click', () => openUsageModal(false));
     els.sbUpdateBtn.addEventListener('click', triggerAppUpdate);
-    els.btnUsageTop.addEventListener('click', () => openUsageModal(false));
+    if (els.topUpdatePill) els.topUpdatePill.addEventListener('click', triggerAppUpdate);
     els.sbSettings.addEventListener('click', openSettingsModal);
 
     els.livePortPill.addEventListener('click', () => {
       if (state.detectedPorts.length > 0) openLocalhostPreview(state.detectedPorts[0].port, '/');
       else setAuxOpen(true, 'preview');
     });
-    els.ctxLocalhost.addEventListener('click', () => {
-      if (state.detectedPorts.length > 0) openLocalhostPreview(state.detectedPorts[0].port, '/');
-      else setAuxOpen(true, 'preview');
-    });
+    if (els.btnTerminalTop) {
+      els.btnTerminalTop.addEventListener('click', () => {
+        if (state.auxOpen && state.auxTab === 'terminal') setAuxOpen(false);
+        else setAuxOpen(true, 'terminal');
+      });
+    }
+    if (els.btnHideSnow) {
+      els.btnHideSnow.addEventListener('click', () => setSnowHidden(true));
+    }
 
     els.btnAux.addEventListener('click', () => setAuxOpen(!state.auxOpen));
     els.auxClose.addEventListener('click', () => setAuxOpen(false));
@@ -3691,11 +4076,9 @@
         }
       });
     }
-    els.ctxWs.addEventListener('click', () => openFolderBrowserModal(getWorkspace() || '/', 'attach'));
-
     els.btnAttach.addEventListener('click', () => state.activePopover === 'attach' ? closePopover() : renderAttachPopover());
     els.btnMode.addEventListener('click', () => state.activePopover === 'mode' ? closePopover() : renderModePopover());
-    els.btnModel.addEventListener('click', () => state.activePopover === 'models' ? closePopover() : renderModelPopover());
+    els.btnModel.addEventListener('click', () => state.activePopover === 'models' ? closePopover() : renderModelPopover(false));
     els.btnSend.addEventListener('click', submitPrompt);
 
     els.prompt.addEventListener('input', () => { autoSizeTextarea(); detectComposerTriggers(); });
@@ -3724,12 +4107,36 @@
 
     els.popover.addEventListener('click', (e) => {
       if (e.target.closest('[data-refresh-models]')) { loadModels(true); refreshAuthStatus(true); return; }
-      const eff = e.target.closest('[data-effort-id]');
-      if (eff) { state.selectedEffort = eff.getAttribute('data-effort-id'); updateModelLabel(); renderModelPopover(); persistPreferences(); return; }
+      if (e.target.closest('[data-open-usage-sub]')) {
+        if (state.activeSubPopover === 'usage') hideSubPopover();
+        else renderUsageSubPopover(false);
+        return;
+      }
+      const openEff = e.target.closest('[data-open-effort]');
+      if (openEff) {
+        e.stopPropagation();
+        const mid = openEff.getAttribute('data-open-effort');
+        if (state.activeSubPopover === 'effort' && state.effortTargetModel === mid) hideSubPopover();
+        else renderEffortSubPopover(mid);
+        return;
+      }
       const mode = e.target.closest('[data-mode-id]');
       if (mode) { state.selectedMode = mode.getAttribute('data-mode-id') === 'fast' ? 'fast' : 'planning'; updateModeLabel(); closePopover(); persistPreferences(); return; }
       const mod = e.target.closest('[data-model-id]');
-      if (mod) { state.selectedModel = mod.getAttribute('data-model-id'); updateModelLabel(); closePopover(); persistPreferences(); return; }
+      if (mod) {
+        const mid = mod.getAttribute('data-model-id');
+        const supported = getSupportedEfforts(mid);
+        state.selectedModel = mid;
+        updateModelLabel();
+        persistPreferences();
+        if (supported.length > 0) {
+          renderModelPopover(true);
+          renderEffortSubPopover(mid);
+        } else {
+          closePopover();
+        }
+        return;
+      }
       const men = e.target.closest('[data-mention-idx]');
       if (men) { acceptMention(Number(men.getAttribute('data-mention-idx'))); return; }
       const sl = e.target.closest('[data-slash-idx]');
@@ -3742,6 +4149,26 @@
         else if (a === 'system') triggerExternalFilePicker();
         else if (a === 'terminal') attachLastTerminalOutput();
       }
+    });
+
+    els.subpopover.addEventListener('click', (e) => {
+      if (e.target.closest('[data-refresh-usage-sub]')) {
+        renderUsageSubPopover(true);
+        return;
+      }
+      const eff = e.target.closest('[data-effort-id]');
+      if (eff) {
+        const targetModel = eff.getAttribute('data-effort-model');
+        if (targetModel) state.selectedModel = targetModel;
+        state.selectedEffort = eff.getAttribute('data-effort-id');
+        updateModelLabel();
+        persistPreferences();
+        closePopover();
+        return;
+      }
+      const ver = e.target.closest('[data-open-verify]');
+      if (ver) { openExternalUrl(ver.getAttribute('data-open-verify')); return; }
+      if (e.target.closest('[data-switch-account]')) switchGoogleAccount();
     });
 
     els.reviewBar.addEventListener('click', (e) => {
@@ -3777,6 +4204,26 @@
       if (copyTurn) {
         const t = state.turns[Number(copyTurn.getAttribute('data-copy-turn'))];
         if (t && t.output && navigator.clipboard) navigator.clipboard.writeText(t.output).then(() => showToast('Jawaban disalin.', false)).catch(() => {});
+        return;
+      }
+      const retryTurn = e.target.closest('[data-retry-turn]');
+      if (retryTurn) {
+        const t = state.turns[Number(retryTurn.getAttribute('data-retry-turn'))];
+        if (t && t.prompt && !state.activeRunId) {
+          els.prompt.value = t.prompt;
+          autoSizeTextarea();
+          submitPrompt();
+        }
+        return;
+      }
+      const fbTurn = e.target.closest('[data-fb-turn]');
+      if (fbTurn) {
+        const t = state.turns[Number(fbTurn.getAttribute('data-fb-turn'))];
+        const val = fbTurn.getAttribute('data-fb-val');
+        if (t) {
+          t.feedback = t.feedback === val ? null : val;
+          renderStream(false);
+        }
         return;
       }
       const copyCode = e.target.closest('[data-copy-code]');
@@ -3904,26 +4351,7 @@
       if (state.editorFilePath) addAttachmentPaths([state.editorFilePath]);
     });
 
-    // Terminal controls
-    document.querySelectorAll('[data-term-cmd]').forEach((btn) => {
-      btn.addEventListener('click', () => sendTerminalCommand(btn.getAttribute('data-term-cmd')));
-    });
-    els.termCtrlC.addEventListener('click', () => {
-      if (state.termWs && state.termWs.readyState === WebSocket.OPEN) {
-        state.termWs.send(JSON.stringify({ type: 'signal', signal: 'SIGINT' }));
-      }
-    });
-    els.termKeysBtn.addEventListener('click', () => toggleHardwareKeybar(!state.keybarVisible));
-    els.termRestart.addEventListener('click', () => ensureInteractiveTerminal(true));
-    els.termPortOpen.addEventListener('click', () => {
-      if (state.termDetectedPort) openLocalhostPreview(state.termDetectedPort.port, state.termDetectedPort.path);
-    });
-    els.termForm.addEventListener('submit', (e) => {
-      e.preventDefault();
-      const val = els.termInput.value;
-      els.termInput.value = '';
-      if (val.trim()) sendTerminalCommand(val);
-    });
+    // Termux Mobile Terminal is self-wired inside web-app/termux-terminal.js
 
     // Run & Debug controls
     els.runRescan.addEventListener('click', scanRunTargets);
@@ -3966,7 +4394,7 @@
     });
 
     document.addEventListener('click', (e) => {
-      if (state.activePopover && !els.popover.contains(e.target) && !els.btnAttach.contains(e.target) && !els.btnModel.contains(e.target) && !els.btnMode.contains(e.target) && e.target !== els.prompt) {
+      if (state.activePopover && !els.popoverHost.contains(e.target) && !els.btnAttach.contains(e.target) && !els.btnModel.contains(e.target) && !els.btnMode.contains(e.target) && e.target !== els.prompt) {
         closePopover();
       }
       if (state.accountMenuOpen && !els.topPopover.contains(e.target) && !els.btnAccount.contains(e.target)) {
@@ -4007,6 +4435,7 @@
       if (document.visibilityState === 'visible') {
         refreshAuthStatus(false);
         scanLocalhostPorts();
+        if (state.auth.authenticated && !state.snowHidden) startSnowLoop();
       }
     });
 
@@ -4054,7 +4483,17 @@
     renderRunStepBar('node');
     renderPreviewConsole();
     updateAuthUi();
+    setSnowHidden(state.snowHidden);
     renderStream(false);
+    // Live 1s elapsed timer for active tool rows without re-rendering full stream DOM
+    state.stepTimerId = window.setInterval(() => {
+      if (!state.activeRunId || document.visibilityState !== 'visible') return;
+      const now = Date.now();
+      document.querySelectorAll('.agy-step-timer[data-started-ms]').forEach((el) => {
+        const started = Number(el.getAttribute('data-started-ms') || 0);
+        if (started > 0) el.textContent = Math.max(0, Math.floor((now - started) / 1000)) + 's';
+      });
+    }, 1000);
     if (!boot.authed) {
       refreshAuthStatus(false);
     } else {

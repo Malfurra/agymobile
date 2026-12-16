@@ -26,6 +26,7 @@ android/app/src/*/jniLibs/**/*.so
 # Generated upstream VS Code Web Workbench & bundled runtime archives (rebuilt via scripts/)
 android/app/src/main/assets/vscode-web/
 android/app/src/main/assets/runtimes/
+android/app/src/*/assets/ubuntu/
 
 # Local environment, AI workspace notes & OS files
 AGENTS.md

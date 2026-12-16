@@ -26,6 +26,16 @@ const LITE_TERMUX_PACKAGES = [
   'bash',
   'git',
   'ripgrep',
+  'proot',
+  'libtalloc',
+  'libandroid-shmem',
+  'tar',
+  'gzip',
+  'busybox',
+  'libacl',
+  'attr',
+  'libandroid-glob',
+  'libandroid-selinux',
   'libc++',
   'openssl',
   'zlib',
@@ -77,18 +87,24 @@ const ANDROID_SYSTEM_LIBS = new Set([
   'ld-android.so',
 ]);
 
+const UBUNTU_BASE_INDEX_URL = 'https://cdimage.ubuntu.com/ubuntu-base/releases/24.04/release/';
+
 const ABI_SPECS = {
   'arm64-v8a': {
     termuxArch: 'aarch64',
+    ubuntuArch: 'arm64',
     goToolArch: 'android_arm64',
     jniDir: 'android/app/src/main/jniLibs/arm64-v8a',
+    ubuntuAssetDir: 'android/app/src/arm64/assets/ubuntu',
     agyManifest:
       'https://antigravity-cli-auto-updater-974169037036.us-central1.run.app/manifests/android_arm64.json',
   },
   x86_64: {
     termuxArch: 'x86_64',
+    ubuntuArch: 'amd64',
     goToolArch: 'android_amd64',
     jniDir: 'android/app/src/bluestacks/jniLibs/x86_64',
+    ubuntuAssetDir: 'android/app/src/bluestacks/assets/ubuntu',
     agyManifest:
       'https://antigravity-cli-auto-updater-974169037036.us-central1.run.app/manifests/linux_amd64_musl.json',
   },
@@ -229,6 +245,64 @@ function isElf64File(filePath) {
   } catch (_) {
     return false;
   }
+}
+
+function sha256File(filePath) {
+  const hash = crypto.createHash('sha256');
+  const fd = fs.openSync(filePath, 'r');
+  try {
+    const buf = Buffer.allocUnsafe(1024 * 1024);
+    let read = 0;
+    while ((read = fs.readSync(fd, buf, 0, buf.length, null)) > 0) {
+      hash.update(buf.subarray(0, read));
+    }
+  } finally {
+    fs.closeSync(fd);
+  }
+  return hash.digest('hex');
+}
+
+function fetchUbuntuRootfs(abi, spec) {
+  const curl = process.platform === 'win32' ? 'curl.exe' : 'curl';
+  console.log(`\n[${abi}] Resolving latest Ubuntu 24.04 LTS (${spec.ubuntuArch}) base rootfs...`);
+  const sumsText = cp.execFileSync(curl, ['-fsSL', '--retry', '3', `${UBUNTU_BASE_INDEX_URL}SHA256SUMS`], {
+    encoding: 'utf8',
+  });
+  const suffix = `-base-${spec.ubuntuArch}.tar.gz`;
+  const candidates = [];
+  for (const line of sumsText.split(/\r?\n/)) {
+    const m = line.trim().match(/^([0-9a-fA-F]{64})\s+\*?(\S+)$/);
+    if (!m) continue;
+    const [, sha256, filename] = m;
+    if (filename.startsWith('ubuntu-base-24.04') && filename.endsWith(suffix)) {
+      candidates.push({ sha256: sha256.toLowerCase(), filename });
+    }
+  }
+  if (candidates.length === 0) {
+    throw new Error(`[${abi}] Could not locate Ubuntu 24.04 ${spec.ubuntuArch} tarball in SHA256SUMS`);
+  }
+  candidates.sort((a, b) => a.filename.localeCompare(b.filename, undefined, { numeric: true }));
+  const chosen = candidates[candidates.length - 1];
+  const outDir = spec.ubuntuAssetDir;
+  fs.mkdirSync(outDir, { recursive: true });
+  const outFile = path.join(outDir, 'ubuntu-24.04-rootfs.tar.gz');
+  if (fs.existsSync(outFile) && sha256File(outFile) === chosen.sha256) {
+    console.log(`[${abi}] Ubuntu 24.04 rootfs already cached (${chosen.filename}, SHA-256 verified).`);
+    return;
+  }
+  const url = `${UBUNTU_BASE_INDEX_URL}${chosen.filename}`;
+  console.log(`[${abi}] Downloading ${chosen.filename} -> ${outFile}...`);
+  downloadFile(url, outFile);
+  const actual = sha256File(outFile);
+  if (actual !== chosen.sha256) {
+    fs.unlinkSync(outFile);
+    throw new Error(
+      `[${abi}] SHA-256 mismatch for ${chosen.filename}:\n  expected: ${chosen.sha256}\n  actual:   ${actual}`
+    );
+  }
+  console.log(
+    `[${abi}] Installed Ubuntu 24.04 rootfs (${(fs.statSync(outFile).size / 1048576).toFixed(2)} MB, SHA-256 verified).`
+  );
 }
 
 function fetchAgyBinary(abi, spec, tmpRoot) {
@@ -471,6 +545,11 @@ function fetchTermuxBinaries(abi, spec, tmpRoot, pyDynloadManifest, profile) {
     { src: path.join(binDir, 'git'), dst: 'libgit.so' },
     { src: path.join(libexecDir, 'git-core/git-remote-http'), dst: 'libgitremotehttp.so' },
     { src: path.join(binDir, 'rg'), dst: 'librg.so' },
+    { src: path.join(binDir, 'proot'), dst: 'libproot.so' },
+    { src: path.join(libexecDir, 'proot/loader'), dst: 'libprootloader.so' },
+    { src: path.join(binDir, 'tar'), dst: 'libtar.so' },
+    { src: path.join(binDir, 'gzip'), dst: 'libgzip.so' },
+    { src: path.join(binDir, 'busybox'), dst: 'libbusybox.so' },
   ];
 
   if (profile === 'full') {
@@ -609,6 +688,7 @@ try {
   for (const abi of abis) {
     const spec = ABI_SPECS[abi];
     fetchTermuxBinaries(abi, spec, tmpRoot, pyDynloadManifest, profile);
+    fetchUbuntuRootfs(abi, spec);
     fetchAgyBinary(abi, spec, tmpRoot);
   }
 

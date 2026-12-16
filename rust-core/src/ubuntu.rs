@@ -1,0 +1,732 @@
+use crate::config::{unix_now_secs, write_file_atomic, EngineConfig};
+use anyhow::{anyhow, Context, Result};
+use serde::Serialize;
+use std::{
+    fs,
+    path::{Path, PathBuf},
+    process::Stdio,
+    sync::Arc,
+};
+use tokio::{
+    process::Command,
+    sync::{watch, Mutex, RwLock},
+};
+use tracing::{info, warn};
+
+const UBUNTU_READY_STAMP: &str = ".ubuntu-ready";
+const UBUNTU_DISTRO_LABEL: &str = "Ubuntu 24.04 LTS (Noble Numbat)";
+
+#[derive(Debug, Clone, Serialize)]
+pub struct UbuntuStatus {
+    pub state: String,
+    pub ready: bool,
+    pub proot_available: bool,
+    pub tarball_present: bool,
+    pub distro: String,
+    pub rootfs_dir: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub os_release: Option<String>,
+    pub message: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
+struct UbuntuInner {
+    state: String,
+    message: String,
+    error: Option<String>,
+}
+
+pub struct UbuntuManager {
+    config: Arc<EngineConfig>,
+    inner: RwLock<UbuntuInner>,
+    extract_lock: Mutex<()>,
+}
+
+impl UbuntuManager {
+    pub fn new(config: Arc<EngineConfig>) -> Self {
+        let ready = is_rootfs_ready(&config.ubuntu_rootfs_dir);
+        let tarball = config.ubuntu_tarball_path.is_file();
+        let proot_ok = config.proot_binary().is_some();
+
+        let (state, message) = if ready && proot_ok {
+            ("ready".to_string(), format!("{UBUNTU_DISTRO_LABEL} ready"))
+        } else if tarball && proot_ok {
+            (
+                "pending".to_string(),
+                "Ubuntu 24.04 rootfs staged — ready to extract".to_string(),
+            )
+        } else if !proot_ok {
+            (
+                "unavailable".to_string(),
+                "PRoot binary not bundled on this host; using native Bash".to_string(),
+            )
+        } else {
+            (
+                "missing".to_string(),
+                "Waiting for Ubuntu 24.04 LTS rootfs asset…".to_string(),
+            )
+        };
+
+        Self {
+            config,
+            inner: RwLock::new(UbuntuInner {
+                state,
+                message,
+                error: None,
+            }),
+            extract_lock: Mutex::new(()),
+        }
+    }
+
+    pub async fn status(&self) -> UbuntuStatus {
+        let ready = is_rootfs_ready(&self.config.ubuntu_rootfs_dir);
+        let proot_ok = self.config.proot_binary().is_some();
+        let tarball = self.config.ubuntu_tarball_path.is_file();
+        let os_release = read_os_pretty_name(&self.config.ubuntu_rootfs_dir);
+
+        let guard = self.inner.read().await;
+        let state = if ready && proot_ok {
+            "ready".to_string()
+        } else {
+            guard.state.clone()
+        };
+        let message = if ready && proot_ok {
+            os_release
+                .clone()
+                .unwrap_or_else(|| format!("{UBUNTU_DISTRO_LABEL} ready"))
+        } else {
+            guard.message.clone()
+        };
+
+        UbuntuStatus {
+            state,
+            ready: ready && proot_ok,
+            proot_available: proot_ok,
+            tarball_present: tarball,
+            distro: UBUNTU_DISTRO_LABEL.to_string(),
+            rootfs_dir: self.config.ubuntu_rootfs_dir.to_string_lossy().into_owned(),
+            os_release,
+            message,
+            error: guard.error.clone(),
+        }
+    }
+
+    /// Background watcher that waits briefly for Android's `StorageHelper` to finish
+    /// copying `ubuntu-24.04-rootfs.tar.gz` into `$PREFIX/tmp/` and extracts it silently
+    /// so Terminal launches directly into Ubuntu 24.04 LTS with zero user setup.
+    pub fn spawn_auto_bootstrap(self: &Arc<Self>, mut shutdown: watch::Receiver<bool>) {
+        #[cfg(not(test))]
+        {
+            if self.config.proot_binary().is_none() {
+                return;
+            }
+            let mgr = Arc::clone(self);
+            tokio::spawn(async move {
+                if is_rootfs_ready(&mgr.config.ubuntu_rootfs_dir) {
+                    let _ = configure_ubuntu_rootfs(&mgr.config);
+                    return;
+                }
+                for _ in 0..90 {
+                    if *shutdown.borrow() {
+                        return;
+                    }
+                    if mgr.config.ubuntu_tarball_path.is_file() {
+                        if let Err(err) = mgr.ensure_extracted().await {
+                            warn!("Background Ubuntu 24.04 extraction failed: {err}");
+                        }
+                        return;
+                    }
+                    tokio::select! {
+                        _ = shutdown.changed() => return,
+                        _ = tokio::time::sleep(std::time::Duration::from_millis(500)) => {}
+                    }
+                }
+            });
+        }
+        #[cfg(test)]
+        let _ = &mut shutdown;
+    }
+
+    pub async fn ensure_extracted(&self) -> Result<UbuntuStatus> {
+        let _guard = self.extract_lock.lock().await;
+
+        if is_rootfs_ready(&self.config.ubuntu_rootfs_dir) {
+            configure_ubuntu_rootfs(&self.config)?;
+            {
+                let mut inner = self.inner.write().await;
+                inner.state = "ready".to_string();
+                inner.message = format!("{UBUNTU_DISTRO_LABEL} ready");
+                inner.error = None;
+            }
+            return Ok(self.status().await);
+        }
+
+        if self.config.proot_binary().is_none() {
+            return Err(anyhow!("PRoot binary (libproot.so) is not available"));
+        }
+
+        if !self.config.ubuntu_tarball_path.is_file() {
+            return Err(anyhow!(
+                "Ubuntu 24.04 rootfs archive is still staging at {}",
+                self.config.ubuntu_tarball_path.display()
+            ));
+        }
+
+        {
+            let mut inner = self.inner.write().await;
+            inner.state = "extracting".to_string();
+            inner.message = "Unpacking Ubuntu 24.04 LTS (Noble Numbat) rootfs…".to_string();
+            inner.error = None;
+        }
+
+        let res = extract_rootfs_archive(&self.config).await;
+        match res {
+            Ok(()) => {
+                configure_ubuntu_rootfs(&self.config)?;
+                let stamp = self.config.ubuntu_rootfs_dir.join(UBUNTU_READY_STAMP);
+                write_file_atomic(
+                    &stamp,
+                    format!("ubuntu-24.04-ready:{}\n", unix_now_secs()).as_bytes(),
+                    0o644,
+                )?;
+                let _ = fs::remove_file(&self.config.ubuntu_tarball_path);
+                {
+                    let mut inner = self.inner.write().await;
+                    inner.state = "ready".to_string();
+                    inner.message = format!("{UBUNTU_DISTRO_LABEL} ready");
+                    inner.error = None;
+                }
+                info!(
+                    rootfs = %self.config.ubuntu_rootfs_dir.display(),
+                    "Ubuntu 24.04 LTS rootfs extracted and configured"
+                );
+                Ok(self.status().await)
+            }
+            Err(err) => {
+                let msg = err.to_string();
+                {
+                    let mut inner = self.inner.write().await;
+                    inner.state = "error".to_string();
+                    inner.message = "Failed to unpack Ubuntu 24.04 rootfs".to_string();
+                    inner.error = Some(msg.clone());
+                }
+                Err(err)
+            }
+        }
+    }
+}
+
+pub fn is_rootfs_ready(rootfs_dir: &Path) -> bool {
+    rootfs_dir.join(UBUNTU_READY_STAMP).is_file()
+        && (rootfs_dir.join("usr/bin/bash").is_file() || rootfs_dir.join("bin/bash").exists())
+}
+
+pub fn read_os_pretty_name(rootfs_dir: &Path) -> Option<String> {
+    let raw = fs::read_to_string(rootfs_dir.join("etc/os-release")).ok()?;
+    for line in raw.lines() {
+        if let Some(val) = line.strip_prefix("PRETTY_NAME=") {
+            let trimmed = val.trim().trim_matches('"').trim_matches('\'').trim();
+            if !trimmed.is_empty() {
+                return Some(trimmed.to_string());
+            }
+        }
+    }
+    None
+}
+
+async fn extract_rootfs_archive(config: &EngineConfig) -> Result<()> {
+    let rootfs = &config.ubuntu_rootfs_dir;
+    if rootfs.exists() {
+        let _ = fs::remove_dir_all(rootfs);
+    }
+    fs::create_dir_all(rootfs)
+        .with_context(|| format!("Failed to create Ubuntu rootfs dir {}", rootfs.display()))?;
+
+    let tar_bin = config
+        .tar_binary()
+        .or_else(|| which_system_binary("tar"))
+        .ok_or_else(|| anyhow!("No tar binary found to unpack Ubuntu 24.04 rootfs"))?;
+    let gzip_bin = config.gzip_binary();
+    let tarball = &config.ubuntu_tarball_path;
+
+    // Prefer extracting through `proot --link2symlink` so hardlinks inside Ubuntu 24.04's
+    // base rootfs transparently convert to symlinks on restricted Android filesystems.
+    if let Some(proot_bin) = config.proot_binary() {
+        let mut cmd = Command::new(&proot_bin);
+        apply_proot_host_env(&mut cmd, config);
+        cmd.arg("--link2symlink").arg(&tar_bin);
+        append_tar_extract_args(&mut cmd, gzip_bin.as_deref(), tarball, rootfs);
+        cmd.stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        if let Ok(out) = cmd.output().await {
+            if out.status.success()
+                && (rootfs.join("usr/bin/bash").is_file() || rootfs.join("bin/bash").exists())
+            {
+                return Ok(());
+            }
+            let err_s = String::from_utf8_lossy(&out.stderr);
+            warn!("proot-assisted tar extraction returned non-zero ({}), falling back to direct tar", err_s.trim());
+        }
+    }
+
+    let mut cmd = Command::new(&tar_bin);
+    apply_host_tool_env(&mut cmd, config);
+    append_tar_extract_args(&mut cmd, gzip_bin.as_deref(), tarball, rootfs);
+    cmd.stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let output = cmd
+        .output()
+        .await
+        .with_context(|| format!("Failed to invoke tar at {}", tar_bin.display()))?;
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        if !(rootfs.join("usr/bin/bash").is_file() || rootfs.join("bin/bash").exists()) {
+            return Err(anyhow!(
+                "Ubuntu 24.04 tar extraction failed (exit {:?}): {}",
+                output.status.code(),
+                stderr.trim()
+            ));
+        }
+        warn!(
+            "tar completed with non-fatal warnings while unpacking Ubuntu 24.04: {}",
+            stderr.trim()
+        );
+    }
+
+    if !(rootfs.join("usr/bin/bash").is_file() || rootfs.join("bin/bash").exists()) {
+        return Err(anyhow!(
+            "Ubuntu 24.04 rootfs extraction completed without /usr/bin/bash"
+        ));
+    }
+    Ok(())
+}
+
+fn append_tar_extract_args(
+    cmd: &mut Command,
+    gzip_bin: Option<&Path>,
+    tarball: &Path,
+    rootfs: &Path,
+) {
+    cmd.arg("--no-same-owner")
+        .arg("--delay-directory-restore")
+        .arg("--exclude=dev/*")
+        .arg("--exclude=./dev/*");
+    if let Some(gz) = gzip_bin {
+        cmd.arg(format!("--use-compress-program={}", gz.display()));
+    } else {
+        cmd.arg("-z");
+    }
+    cmd.arg("-xf").arg(tarball).arg("-C").arg(rootfs);
+}
+
+fn apply_host_tool_env(cmd: &mut Command, config: &EngineConfig) {
+    cmd.env("PATH", config.composed_path());
+    cmd.env("TMPDIR", &config.tmp_dir);
+    cmd.env("LD_LIBRARY_PATH", &config.native_lib_dir);
+    cmd.env_remove("LD_PRELOAD");
+}
+
+fn apply_proot_host_env(cmd: &mut Command, config: &EngineConfig) {
+    apply_host_tool_env(cmd, config);
+    cmd.env("PROOT_TMP_DIR", &config.tmp_dir);
+    cmd.env("PROOT_NO_SECCOMP", "1");
+    if let Some(loader) = config.proot_loader_binary() {
+        cmd.env("PROOT_LOADER", loader);
+    }
+}
+
+fn which_system_binary(name: &str) -> Option<PathBuf> {
+    for dir in ["/usr/bin", "/bin", "/system/bin"] {
+        let cand = PathBuf::from(dir).join(name);
+        if cand.is_file() {
+            return Some(cand);
+        }
+    }
+    None
+}
+
+/// Applies Termux `proot-distro` standard Android compatibility patches to an extracted
+/// Ubuntu 24.04 LTS rootfs so `apt`, `dpkg`, DNS resolution, `/proc` utilities (`ps`,
+/// `top`, `htop`, `free`, `nproc`), and interactive bash work cleanly without root.
+pub fn configure_ubuntu_rootfs(config: &EngineConfig) -> Result<()> {
+    let rootfs = &config.ubuntu_rootfs_dir;
+    let proc_dir = &config.ubuntu_proc_dir;
+    let shm_dir = config.tmp_dir.join("shm");
+
+    for dir in [
+        proc_dir.clone(),
+        shm_dir,
+        rootfs.join("etc"),
+        rootfs.join("etc/apt/apt.conf.d"),
+        rootfs.join("etc/profile.d"),
+        rootfs.join("usr/sbin"),
+        rootfs.join("usr/local/bin"),
+        rootfs.join("root"),
+        rootfs.join("tmp"),
+        rootfs.join("opt/singularity/bin"),
+        rootfs.join("sdcard"),
+    ] {
+        fs::create_dir_all(&dir)?;
+    }
+
+    // 1. DNS + loopback hosts (Android does not ship /etc/resolv.conf).
+    let resolv_path = rootfs.join("etc/resolv.conf");
+    if resolv_path.symlink_metadata().is_ok_and(|m| m.file_type().is_symlink()) {
+        let _ = fs::remove_file(&resolv_path);
+    }
+    write_file_atomic(
+        &resolv_path,
+        b"nameserver 8.8.8.8\nnameserver 1.1.1.1\nnameserver 9.9.9.9\n",
+        0o644,
+    )?;
+
+    let hosts_path = rootfs.join("etc/hosts");
+    if !hosts_path.is_file() {
+        write_file_atomic(
+            &hosts_path,
+            b"127.0.0.1 localhost ubuntu\n::1 localhost ip6-localhost ip6-loopback\n",
+            0o644,
+        )?;
+    }
+
+    // 2. APT / dpkg proot-safe config (disable unprivileged `_apt` sandbox + fsync slowdown).
+    write_file_atomic(
+        &rootfs.join("etc/apt/apt.conf.d/99singularity-proot"),
+        concat!(
+            "APT::Sandbox::User \"root\";\n",
+            "DPkg::Options { \"--force-unsafe-io\"; };\n",
+            "Acquire::Retries \"3\";\n",
+            "Acquire::http::Timeout \"20\";\n"
+        )
+        .as_bytes(),
+        0o644,
+    )?;
+
+    // 3. Prevent dpkg postinst scripts from attempting to start systemd services.
+    write_file_atomic(
+        &rootfs.join("usr/sbin/policy-rc.d"),
+        b"#!/bin/sh\nexit 101\n",
+        0o755,
+    )?;
+
+    // 4. Synthetic Android-readable /proc files for ps, top, htop, free, nproc, uptime.
+    write_file_atomic(
+        &proc_dir.join("stat"),
+        concat!(
+            "cpu  10500 0 8200 420000 120 0 60 0 0 0\n",
+            "cpu0 2625 0 2050 105000 30 0 15 0 0 0\n",
+            "cpu1 2625 0 2050 105000 30 0 15 0 0 0\n",
+            "cpu2 2625 0 2050 105000 30 0 15 0 0 0\n",
+            "cpu3 2625 0 2050 105000 30 0 15 0 0 0\n",
+            "intr 0\n",
+            "ctxt 128400\n",
+            "btime 1700000000\n",
+            "processes 1024\n",
+            "procs_running 1\n",
+            "procs_blocked 0\n"
+        )
+        .as_bytes(),
+        0o644,
+    )?;
+    write_file_atomic(&proc_dir.join("loadavg"), b"0.12 0.08 0.05 1/128 1\n", 0o644)?;
+    write_file_atomic(&proc_dir.join("uptime"), b"3600.00 14400.00\n", 0o644)?;
+    write_file_atomic(
+        &proc_dir.join("version"),
+        b"Linux version 6.6.0-singularity (Ubuntu 24.04 LTS PRoot) #1 SMP PREEMPT\n",
+        0o644,
+    )?;
+    write_file_atomic(
+        &proc_dir.join("vmstat"),
+        concat!(
+            "nr_free_pages 262144\n",
+            "nr_active_anon 65536\n",
+            "nr_inactive_anon 32768\n",
+            "nr_active_file 65536\n",
+            "nr_inactive_file 65536\n",
+            "pgpgin 1024\n",
+            "pgpgout 512\n",
+            "pswpin 0\n",
+            "pswpout 0\n",
+            "pgfault 4096\n"
+        )
+        .as_bytes(),
+        0o644,
+    )?;
+
+    // 5. One-command Ubuntu developer toolchain installer.
+    write_file_atomic(
+        &rootfs.join("usr/local/bin/ubuntu-devtools"),
+        concat!(
+            "#!/bin/bash\n",
+            "set -e\n",
+            "echo -e '\\033[1;36m[*] Updating Ubuntu 24.04 LTS (Noble Numbat) package lists...\\033[0m'\n",
+            "apt-get update\n",
+            "echo -e '\\033[1;36m[*] Installing core Ubuntu 24.04 developer tools...\\033[0m'\n",
+            "DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \\\n",
+            "  ca-certificates curl wget git nano vim htop tmux jq tree zip unzip \\\n",
+            "  python3 python3-pip python3-venv nodejs npm build-essential \\\n",
+            "  openssh-client net-tools iputils-ping dnsutils procps sudo less file\n",
+            "echo -e '\\033[1;32m[OK] Ubuntu 24.04 LTS developer tools installed!\\033[0m'\n"
+        )
+        .as_bytes(),
+        0o755,
+    )?;
+
+    // 6. Clean Termux + Ubuntu 24.04 shell profile & prompt.
+    let profile_script = concat!(
+        "export LANG=C.UTF-8\n",
+        "export LC_ALL=C.UTF-8\n",
+        "export TERM=${TERM:-xterm-256color}\n",
+        "export COLORTERM=${COLORTERM:-truecolor}\n",
+        "export PATH=\"/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:/opt/singularity/bin\"\n",
+        "alias ls='ls --color=auto'\n",
+        "alias ll='ls -alFh --color=auto'\n",
+        "alias la='ls -A --color=auto'\n",
+        "alias grep='grep --color=auto'\n",
+        "if [ -n \"$PS1\" ]; then\n",
+        "  PS1='\\[\\e[1;32m\\]ubuntu@24.04\\[\\e[0m\\]:\\[\\e[1;34m\\]\\w\\[\\e[0m\\]\\$ '\n",
+        "  if [ -z \"$SINGULARITY_MOTD_SHOWN\" ]; then\n",
+        "    export SINGULARITY_MOTD_SHOWN=1\n",
+        "    printf '\\033[1;37mWelcome to Ubuntu 24.04 LTS (Noble Numbat)\\033[0m\\n'\n",
+        "    printf '\\033[0;90mSingularity Termux Shell · PRoot Linux container\\033[0m\\n'\n",
+        "    printf '\\033[0;37m * Install any Ubuntu package: \\033[1;36mapt update && apt install <pkg>\\033[0m\\n'\n",
+        "    printf '\\033[0;37m * Full dev bundle (git/python/node/gcc/vim): \\033[1;36mubuntu-devtools\\033[0m\\n\\n'\n",
+        "  fi\n",
+        "fi\n"
+    );
+    write_file_atomic(
+        &rootfs.join("etc/profile.d/singularity.sh"),
+        profile_script.as_bytes(),
+        0o644,
+    )?;
+
+    let root_bashrc = rootfs.join("root/.bashrc");
+    let existing = fs::read_to_string(&root_bashrc).unwrap_or_default();
+    if !existing.contains("/etc/profile.d/singularity.sh") {
+        let mut updated = existing;
+        if !updated.is_empty() && !updated.ends_with('\n') {
+            updated.push('\n');
+        }
+        updated.push_str(
+            "if [ -r /etc/profile.d/singularity.sh ]; then\n  . /etc/profile.d/singularity.sh\nfi\n",
+        );
+        write_file_atomic(&root_bashrc, updated.as_bytes(), 0o644)?;
+    }
+
+    Ok(())
+}
+
+/// Complete launch plan for spawning an interactive or one-shot Ubuntu 24.04 LTS shell
+/// inside PRoot without leaking Android Bionic `LD_LIBRARY_PATH` into Ubuntu glibc binaries.
+#[derive(Debug, Clone)]
+pub struct ProotLaunchSpec {
+    pub program: PathBuf,
+    pub argv0: String,
+    pub args: Vec<String>,
+    pub env_overrides: Vec<(String, String)>,
+    pub env_remove: Vec<String>,
+}
+
+pub fn build_ubuntu_proot_launch(
+    config: &EngineConfig,
+    cwd: &Path,
+    command: Option<&str>,
+) -> Option<ProotLaunchSpec> {
+    let proot_bin = config.proot_binary()?;
+    if !is_rootfs_ready(&config.ubuntu_rootfs_dir) {
+        return None;
+    }
+
+    let rootfs = &config.ubuntu_rootfs_dir;
+    let proc_dir = &config.ubuntu_proc_dir;
+    let shm_dir = config.tmp_dir.join("shm");
+    let _ = fs::create_dir_all(&shm_dir);
+
+    let mut args: Vec<String> = vec![
+        "--link2symlink".to_string(),
+        "--kill-on-exit".to_string(),
+        "-0".to_string(),
+        "-r".to_string(),
+        rootfs.to_string_lossy().into_owned(),
+        "-b".to_string(),
+        "/dev".to_string(),
+        "-b".to_string(),
+        "/dev/urandom:/dev/random".to_string(),
+        "-b".to_string(),
+        "/proc".to_string(),
+        "-b".to_string(),
+        "/sys".to_string(),
+        "-b".to_string(),
+        format!("{}:/tmp", config.tmp_dir.display()),
+        "-b".to_string(),
+        format!("{}:/dev/shm", shm_dir.display()),
+        "-b".to_string(),
+        format!("{}:/opt/singularity/bin", config.bin_dir.display()),
+    ];
+
+    for (host_name, guest_path) in [
+        ("stat", "/proc/stat"),
+        ("loadavg", "/proc/loadavg"),
+        ("uptime", "/proc/uptime"),
+        ("version", "/proc/version"),
+        ("vmstat", "/proc/vmstat"),
+    ] {
+        let src = proc_dir.join(host_name);
+        if src.is_file() {
+            args.push("-b".to_string());
+            args.push(format!("{}:{guest_path}", src.display()));
+        }
+    }
+
+    // Bind default workspace and requested cwd at their exact paths so paths stay 1:1
+    // across Singularity Agent, Files, Localhost Preview, and Ubuntu 24.04 Terminal.
+    let ws = &config.default_workspace_dir;
+    if ws.is_dir() {
+        let ws_s = ws.to_string_lossy().into_owned();
+        args.push("-b".to_string());
+        args.push(format!("{ws_s}:{ws_s}"));
+    }
+    if cwd.is_dir() && cwd != ws {
+        let cwd_s = cwd.to_string_lossy().into_owned();
+        args.push("-b".to_string());
+        args.push(format!("{cwd_s}:{cwd_s}"));
+    }
+
+    let sdcard = Path::new("/storage/emulated/0");
+    if sdcard.is_dir() {
+        args.push("-b".to_string());
+        args.push("/storage/emulated/0:/sdcard".to_string());
+    }
+
+    let guest_cwd = if cwd.is_dir() {
+        cwd.to_string_lossy().into_owned()
+    } else {
+        "/root".to_string()
+    };
+    args.push("-w".to_string());
+    args.push(guest_cwd);
+
+    // `/usr/bin/env -i` guarantees Bionic LD_LIBRARY_PATH / PYTHONHOME / GOROOT
+    // from the host Android sandbox NEVER leak into Ubuntu 24.04 glibc binaries.
+    args.extend([
+        "/usr/bin/env".to_string(),
+        "-i".to_string(),
+        "HOME=/root".to_string(),
+        "USER=root".to_string(),
+        "LOGNAME=root".to_string(),
+        "TERM=xterm-256color".to_string(),
+        "COLORTERM=truecolor".to_string(),
+        "LANG=C.UTF-8".to_string(),
+        "LC_ALL=C.UTF-8".to_string(),
+        "PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:/opt/singularity/bin"
+            .to_string(),
+        format!(
+            "SINGULARITY_WORKSPACE={}",
+            config.default_workspace_dir.display()
+        ),
+    ]);
+
+    if let Some(cmd_str) = command {
+        args.push("DEBIAN_FRONTEND=noninteractive".to_string());
+        args.push("/bin/bash".to_string());
+        args.push("-lc".to_string());
+        args.push(cmd_str.to_string());
+    } else {
+        args.push("/bin/bash".to_string());
+        args.push("--login".to_string());
+        args.push("-i".to_string());
+    }
+
+    let mut env_overrides = vec![
+        (
+            "PROOT_TMP_DIR".to_string(),
+            config.tmp_dir.to_string_lossy().into_owned(),
+        ),
+        ("PROOT_NO_SECCOMP".to_string(), "1".to_string()),
+        (
+            "LD_LIBRARY_PATH".to_string(),
+            config.native_lib_dir.to_string_lossy().into_owned(),
+        ),
+    ];
+    if let Some(loader) = config.proot_loader_binary() {
+        env_overrides.push((
+            "PROOT_LOADER".to_string(),
+            loader.to_string_lossy().into_owned(),
+        ));
+    }
+
+    Some(ProotLaunchSpec {
+        program: proot_bin,
+        argv0: "proot".to_string(),
+        args,
+        env_overrides,
+        env_remove: vec!["LD_PRELOAD".to_string()],
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::{generate_hex_token, EnginePathsInput};
+
+    #[test]
+    fn configures_ubuntu_rootfs_and_builds_clean_proot_spec() {
+        let base = std::env::temp_dir().join(format!("singularity-ubuntu-{}", generate_hex_token(6)));
+        let jni = base.join("jni");
+        let prefix = base.join("prefix");
+        let ws = base.join("ws");
+        fs::create_dir_all(&jni).unwrap();
+        fs::write(jni.join("libproot.so"), b"fake-proot").unwrap();
+        fs::write(jni.join("libprootloader.so"), b"fake-loader").unwrap();
+
+        let (cfg, _) = EngineConfig::initialize(EnginePathsInput {
+            native_lib_dir: jni,
+            prefix_dir: prefix,
+            web_root_dir: base.join("web"),
+            extensions_dir: base.join("ext"),
+            default_workspace_dir: ws.clone(),
+        })
+        .unwrap();
+
+        // Simulate extracted Ubuntu 24.04 rootfs
+        let bash_dir = cfg.ubuntu_rootfs_dir.join("usr/bin");
+        fs::create_dir_all(&bash_dir).unwrap();
+        fs::write(bash_dir.join("bash"), b"#!/bin/sh\n").unwrap();
+        fs::write(
+            cfg.ubuntu_rootfs_dir.join(UBUNTU_READY_STAMP),
+            b"ubuntu-24.04-ready:1\n",
+        )
+        .unwrap();
+
+        configure_ubuntu_rootfs(&cfg).unwrap();
+        assert!(cfg.ubuntu_rootfs_dir.join("etc/resolv.conf").is_file());
+        assert!(cfg
+            .ubuntu_rootfs_dir
+            .join("etc/apt/apt.conf.d/99singularity-proot")
+            .is_file());
+        assert!(cfg.ubuntu_rootfs_dir.join("usr/sbin/policy-rc.d").is_file());
+        assert!(cfg.ubuntu_rootfs_dir.join("usr/local/bin/ubuntu-devtools").is_file());
+        assert!(cfg.ubuntu_proc_dir.join("stat").is_file());
+
+        let spec = build_ubuntu_proot_launch(&cfg, &ws, None).expect("proot launch spec");
+        assert!(spec.args.contains(&"--link2symlink".to_string()));
+        assert!(spec.args.contains(&"/usr/bin/env".to_string()));
+        assert!(spec.args.contains(&"-i".to_string()));
+        assert!(spec.args.contains(&"/bin/bash".to_string()));
+        assert!(spec
+            .env_overrides
+            .iter()
+            .any(|(k, v)| k == "PROOT_LOADER" && v.ends_with("libprootloader.so")));
+        assert!(spec.env_remove.contains(&"LD_PRELOAD".to_string()));
+
+        let cmd_spec =
+            build_ubuntu_proot_launch(&cfg, &ws, Some("apt --version")).expect("proot cmd spec");
+        assert!(cmd_spec.args.contains(&"-lc".to_string()));
+        assert!(cmd_spec.args.contains(&"apt --version".to_string()));
+
+        let _ = fs::remove_dir_all(&base);
+    }
+}

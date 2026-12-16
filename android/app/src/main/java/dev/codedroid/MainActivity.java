@@ -73,6 +73,8 @@ public final class MainActivity extends Activity {
     private static final String TAG = "CodeDroidMain";
     private static final String JS_HOST_NAME = "AndroidHost";
     private static final String TRUSTED_RELEASE_PREFIX =
+            "https://github.com/Malfurra/agymobile/releases/";
+    private static final String ALT_TRUSTED_RELEASE_PREFIX =
             "https://github.com/Isronursalaam/agymobile/releases/";
     private static final int REQ_NOTIFICATION_PERMISSION = 4100;
     private static final int REQ_LEGACY_STORAGE = 4101;
@@ -1366,7 +1368,8 @@ public final class MainActivity extends Activity {
             runOnUiThread(() -> {
                 if (!isTrustedWebViewOrigin()) return;
                 String cleanUrl = apkUrl != null ? apkUrl.trim() : "";
-                if (!cleanUrl.startsWith(TRUSTED_RELEASE_PREFIX)) {
+                if (!cleanUrl.startsWith(TRUSTED_RELEASE_PREFIX)
+                        && !cleanUrl.startsWith(ALT_TRUSTED_RELEASE_PREFIX)) {
                     Toast.makeText(MainActivity.this, "Blocked untrusted update URL", Toast.LENGTH_SHORT).show();
                     return;
                 }

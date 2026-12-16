@@ -87,6 +87,8 @@ pub struct CreateSessionOptions {
     pub rows: Option<u16>,
     #[serde(default)]
     pub command: Option<String>,
+    #[serde(default)]
+    pub shell_mode: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -293,9 +295,21 @@ impl PtyManager {
             .as_deref()
             .map(str::trim)
             .filter(|s| !s.is_empty());
+        let shell_mode = opts
+            .shell_mode
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
 
-        let (shell, shared, backend) =
-            platform::spawn_shell(&self.config, &session_id, &cwd, cols, rows, command)?;
+        let (shell, shared, backend) = platform::spawn_shell(
+            &self.config,
+            &session_id,
+            &cwd,
+            cols,
+            rows,
+            command,
+            shell_mode,
+        )?;
 
         let session = Arc::new(PtySession {
             session_id: session_id.clone(),
@@ -319,6 +333,7 @@ impl PtyManager {
         cwd: Option<String>,
         cols: Option<u16>,
         rows: Option<u16>,
+        shell_mode: Option<String>,
     ) -> Result<Arc<PtySession>, PtyError> {
         let validated = validate_session_id(session_id)?;
         if let Some(existing) = self.sessions.read().await.get(&validated).cloned() {
@@ -341,6 +356,7 @@ impl PtyManager {
             cols,
             rows,
             command: None,
+            shell_mode,
         })
         .await
     }
@@ -686,6 +702,7 @@ mod platform {
         cols: u16,
         rows: u16,
         command: Option<&str>,
+        shell_mode: Option<&str>,
     ) -> Result<(String, Arc<SharedState>, PlatformPty), PtyError> {
         let ws = libc::winsize {
             ws_row: rows,
@@ -709,7 +726,7 @@ mod platform {
             // Android 10-15 SELinux `untrusted_app` policies on some OEM ROMs deny
             // `/dev/pts` slave opening. Seamlessly fall back to piped stdio so Run &
             // Debug and terminal execution still work reliably on every Android phone.
-            return spawn_piped_shell(config, session_id, cwd, command);
+            return spawn_piped_shell(config, session_id, cwd, command, shell_mode);
         }
 
         // SAFETY: `openpty` returned 0 so both descriptors are valid and newly owned.
@@ -726,25 +743,11 @@ mod platform {
             .map_err(|e| PtyError::Io(format!("clone slave stdout fd: {e}")))?;
         let slave_err = slave_fd;
 
-        let (shell_bin, shell_argv0, shell_args) = resolve_unix_shell(config, command);
-        let shell_display = shell_bin.to_string_lossy().into_owned();
-
-        let mut cmd = std::process::Command::new(&shell_bin);
-        cmd.arg0(&shell_argv0)
-            .args(&shell_args)
-            .current_dir(cwd)
-            .stdin(Stdio::from(slave_in))
+        let (mut cmd, shell_display) =
+            build_unix_shell_command(config, session_id, cwd, command, shell_mode);
+        cmd.stdin(Stdio::from(slave_in))
             .stdout(Stdio::from(slave_out))
-            .stderr(Stdio::from(slave_err))
-            .env("TERM", "xterm-256color")
-            .env("COLORTERM", "truecolor")
-            .env("SHELL", &shell_display)
-            .env("ENV", &config.profile_path)
-            .env("CODEDROID_TERMINAL_ID", session_id);
-
-        for (k, v) in config.child_env() {
-            cmd.env(k, v);
-        }
+            .stderr(Stdio::from(slave_err));
 
         // SAFETY: Closure performs strictly async-signal-safe syscalls after fork.
         unsafe {
@@ -831,25 +834,13 @@ mod platform {
         session_id: &str,
         cwd: &Path,
         command: Option<&str>,
+        shell_mode: Option<&str>,
     ) -> Result<(String, Arc<SharedState>, PlatformPty), PtyError> {
-        let (shell_bin, shell_argv0, shell_args) = resolve_unix_shell(config, command);
-        let shell_display = shell_bin.to_string_lossy().into_owned();
-
-        let mut cmd = std::process::Command::new(&shell_bin);
-        cmd.arg0(&shell_argv0)
-            .args(&shell_args)
-            .current_dir(cwd)
-            .stdin(Stdio::piped())
+        let (mut cmd, shell_display) =
+            build_unix_shell_command(config, session_id, cwd, command, shell_mode);
+        cmd.stdin(Stdio::piped())
             .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .env("TERM", "xterm-256color")
-            .env("SHELL", &shell_display)
-            .env("ENV", &config.profile_path)
-            .env("CODEDROID_TERMINAL_ID", session_id);
-
-        for (k, v) in config.child_env() {
-            cmd.env(k, v);
-        }
+            .stderr(Stdio::piped());
 
         // SAFETY: `setsid` and default signal handlers are async-signal-safe.
         unsafe {
@@ -979,6 +970,50 @@ mod platform {
         result
     }
 
+    fn build_unix_shell_command(
+        config: &EngineConfig,
+        session_id: &str,
+        cwd: &Path,
+        command: Option<&str>,
+        shell_mode: Option<&str>,
+    ) -> (std::process::Command, String) {
+        let prefer_ubuntu = !matches!(shell_mode, Some(m) if m.eq_ignore_ascii_case("host"));
+        if prefer_ubuntu {
+            if let Some(spec) = crate::ubuntu::build_ubuntu_proot_launch(config, cwd, command) {
+                let mut cmd = std::process::Command::new(&spec.program);
+                cmd.arg0(&spec.argv0)
+                    .args(&spec.args)
+                    .current_dir(cwd)
+                    .env("TERM", "xterm-256color")
+                    .env("COLORTERM", "truecolor")
+                    .env("CODEDROID_TERMINAL_ID", session_id);
+                for (k, v) in spec.env_overrides {
+                    cmd.env(k, v);
+                }
+                for k in spec.env_remove {
+                    cmd.env_remove(k);
+                }
+                return (cmd, "ubuntu-24.04".to_string());
+            }
+        }
+
+        let (shell_bin, shell_argv0, shell_args) = resolve_unix_shell(config, command);
+        let shell_display = shell_bin.to_string_lossy().into_owned();
+        let mut cmd = std::process::Command::new(&shell_bin);
+        cmd.arg0(&shell_argv0)
+            .args(&shell_args)
+            .current_dir(cwd)
+            .env("TERM", "xterm-256color")
+            .env("COLORTERM", "truecolor")
+            .env("SHELL", &shell_display)
+            .env("ENV", &config.profile_path)
+            .env("CODEDROID_TERMINAL_ID", session_id);
+        for (k, v) in config.child_env() {
+            cmd.env(k, v);
+        }
+        (cmd, shell_display)
+    }
+
     fn resolve_unix_shell(
         config: &EngineConfig,
         command: Option<&str>,
@@ -1087,6 +1122,7 @@ mod platform {
         _cols: u16,
         _rows: u16,
         command: Option<&str>,
+        _shell_mode: Option<&str>,
     ) -> Result<(String, Arc<SharedState>, PlatformPty), PtyError> {
         let shell = std::env::var("COMSPEC").unwrap_or_else(|_| "cmd.exe".to_string());
         let mut cmd = Command::new(&shell);
@@ -1205,6 +1241,7 @@ mod tests {
                 rows: Some(30),
                 cwd: None,
                 command: None,
+                shell_mode: Some("host".to_string()),
             })
             .await
             .unwrap();

@@ -11,7 +11,7 @@ echo "[1/3] Bundling standalone 1:1 Antigravity 2.0 Mobile Web App..."
 rm -rf "$OUT_DIR"
 mkdir -p "$OUT_DIR"
 
-for required in web-app/index.html web-app/antigravity.css web-app/antigravity.js web-patches/mobile-bridge.js; do
+for required in web-app/index.html web-app/antigravity.css web-app/antigravity.js web-app/termux-terminal.js web-patches/mobile-bridge.js; do
   if [[ ! -f "$required" ]]; then
     echo "[ERROR] Missing required frontend asset: $required" >&2
     exit 1
@@ -21,6 +21,7 @@ done
 cp web-app/index.html "$OUT_DIR/index.html"
 cp web-app/antigravity.css "$OUT_DIR/antigravity.css"
 cp web-app/antigravity.js "$OUT_DIR/antigravity.js"
+cp web-app/termux-terminal.js "$OUT_DIR/termux-terminal.js"
 cp web-patches/mobile-bridge.js "$OUT_DIR/mobile-bridge.js"
 
 echo "[2/3] Verifying native Antigravity CLI (agy) binary..."
@@ -33,7 +34,7 @@ fi
 
 echo "[3/3] Brotli-compressing Antigravity Mobile assets..."
 if command -v brotli >/dev/null 2>&1; then
-  for f in "$OUT_DIR/antigravity.css" "$OUT_DIR/antigravity.js" "$OUT_DIR/mobile-bridge.js"; do
+  for f in "$OUT_DIR/antigravity.css" "$OUT_DIR/antigravity.js" "$OUT_DIR/termux-terminal.js" "$OUT_DIR/mobile-bridge.js"; do
     brotli -q 11 -f -o "${f}.br" "$f"
   done
   echo "[OK] Brotli pre-compression complete."

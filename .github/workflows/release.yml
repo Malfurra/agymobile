@@ -298,10 +298,9 @@ jobs:
             - Menggunakan `applicationId: dev.singularity.app` agar tidak bentrok signature dengan versi lama (`dev.codedroid`).
 
             ### Ringkasan
-            - Shell **Java Murni Android SDK** (tanpa Kotlin, tanpa AndroidX/Material/Coroutines/Tink) sehingga APK dan penggunaan RAM jauh lebih ringan.
-            - Profil build **`${{ github.event.inputs.build_profile || 'lite' }}`** (secara bawaan menyertakan `agy`, `bash`, `git`, `ripgrep` tanpa membundel runtime berat Node/Python/Go/Yaegi).
-            - Tampilan monokrom gelap ringan, panel **Models & Quota**, **Localhost Live Preview**, editor & diff berkas, serta kloning Git.
-            - Tombol **Update** otomatis di sidebar saat versi terbaru dirilis.
+            - Tampilan **1:1 Antigravity 2.0 PC** lengkap dengan efek salju composer (`hide snow ×`), animasi `Thinking` shimmer, kartu checklist task 4-dot aktif, pemilih model + *Thinking effort*, dan panel *View Usage* cincin progres.
+            - **Terminal 1:1 Termux Mobile** dengan emulator ANSI/VT100 penuh, 2-baris tombol ekstra Termux (`ESC`, `TAB`, `CTRL`, `ALT`, panah, `HOME`/`END`/`PGUP`/`PGDN`), drawer sesi, dan **Ubuntu 24.04 LTS (Noble Numbat)** via `proot` (`apt update`, `apt install`, `bash`, seluruh perintah & tools Ubuntu 24.04 tanpa root).
+            - Shell **Java Murni Android SDK** yang ringan, **Localhost Live Preview**, editor & diff berkas, kloning Git, dan tombol **Update** otomatis di topbar/sidebar.
           files: |
             dist/Singularity-arm64.apk
             dist/Singularity-x86_64-bluestacks.apk

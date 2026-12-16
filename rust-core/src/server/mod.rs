@@ -41,7 +41,7 @@ const DEFAULT_DEV_PORTS: &[u16] = &[
 ];
 
 const GITHUB_LATEST_RELEASE_URL: &str =
-    "https://api.github.com/repos/Isronursalaam/agymobile/releases/latest";
+    "https://api.github.com/repos/Malfurra/agymobile/releases/latest";
 
 static UPDATE_HTTP_CLIENT: Lazy<reqwest::Client> = Lazy::new(|| {
     reqwest::Client::builder()
@@ -165,6 +165,8 @@ pub fn build_router(state: &AppState) -> Router {
         .route("/api/localhost/ports", get(list_localhost_ports))
         .route("/api/localhost/ports/:port/stop", post(stop_localhost_port))
         .route("/api/system/runtimes", get(get_system_runtimes))
+        .route("/api/ubuntu/status", get(get_ubuntu_status))
+        .route("/api/ubuntu/setup", post(trigger_ubuntu_setup))
         .route("/api/app/check-update", get(handle_check_update))
         .route("/api/git/clone", post(handle_git_clone))
         .route("/proxy/localhost/:port", any(proxy_localhost_root))
@@ -827,9 +829,34 @@ async fn get_system_runtimes(State(state): State<AppState>) -> Json<Value> {
             "go": cfg.go_binary().is_some(),
             "go_stdlib": go_stdlib,
             "yaegi": cfg.yaegi_binary().is_some(),
+            "proot": cfg.proot_binary().is_some(),
+            "ubuntu": cfg.is_ubuntu_ready(),
             "rg": cfg.native_lib_dir.join("librg.so").is_file() || cfg.bin_dir.join("rg").exists()
         }
     }))
+}
+
+async fn get_ubuntu_status(State(state): State<AppState>) -> Json<Value> {
+    let status = state.ubuntu.status().await;
+    Json(json!(status))
+}
+
+async fn trigger_ubuntu_setup(State(state): State<AppState>) -> Response {
+    match state.ubuntu.ensure_extracted().await {
+        Ok(status) => (StatusCode::OK, Json(json!(status))).into_response(),
+        Err(err) => {
+            let status = state.ubuntu.status().await;
+            (
+                StatusCode::CONFLICT,
+                Json(json!({
+                    "ok": false,
+                    "message": err.to_string(),
+                    "ubuntu": status
+                })),
+            )
+                .into_response()
+        }
+    }
 }
 
 async fn handle_check_update(Query(query): Query<UpdateCheckQuery>) -> Json<Value> {
@@ -893,7 +920,7 @@ async fn handle_check_update(Query(query): Query<UpdateCheckQuery>) -> Json<Valu
     let release_url = release
         .get("html_url")
         .and_then(|v| v.as_str())
-        .unwrap_or("https://github.com/Isronursalaam/agymobile/releases/latest")
+        .unwrap_or("https://github.com/Malfurra/agymobile/releases/latest")
         .to_string();
     let published_at = release
         .get("published_at")

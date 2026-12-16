@@ -11,7 +11,9 @@ android {
     defaultConfig {
         applicationId = "dev.singularity.app"
         minSdk = 26
-        targetSdk = 34
+        // Target API 28 (same as official Termux) so PRoot + Ubuntu 24.04 ELF binaries
+        // execute cleanly on Android 10–15 without SELinux app_data_file W^X kills.
+        targetSdk = 28
         versionCode = (project.findProperty("appVersionCode") as? String)?.toIntOrNull() ?: 1
         versionName = (project.findProperty("appVersionName") as? String)?.takeIf { it.isNotBlank() } ?: "1.0.0"
     }
@@ -81,12 +83,12 @@ android {
     packaging {
         jniLibs {
             useLegacyPackaging = true
-            keepDebugSymbols += listOf("**/libgo*.so", "**/libyaegi.so", "**/libagy.so")
+            keepDebugSymbols += listOf("**/libgo*.so", "**/libyaegi.so", "**/libagy.so", "**/libproot*.so")
         }
     }
 
     androidResources {
-        noCompress += listOf("br", "wasm", "zip")
+        noCompress += listOf("br", "wasm", "zip", "gz", "tgz")
     }
 }
 
